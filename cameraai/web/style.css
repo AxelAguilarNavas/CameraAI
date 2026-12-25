@@ -178,3 +178,24 @@ header .site:empty{display:none}
 .okmsg{color:var(--ok,#3fb950);margin-top:10px;min-height:1.2em}
 .modal .row-ed{display:flex;gap:10px;align-items:center;margin:6px 0}
 .modal .ival{min-width:90px;color:var(--mut)}
+
+/* editor de zonas: opciones activables, selector de color y listado */
+.zone-editor input[type=checkbox],.zone-editor input[type=color]{flex:none;min-width:0;width:auto}
+.zone-editor .lbl-s{min-width:64px;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
+.zone-editor .tgs,.zone-editor .swatches{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.zone-editor .tg{position:relative;display:inline-flex;align-items:center;gap:7px;margin:0;padding:4px 10px 4px 6px;border:1px solid var(--line);border-radius:99px;color:var(--mut);cursor:pointer;user-select:none;transition:background .15s,border-color .15s,color .15s}
+.zone-editor .tg:hover{border-color:#3a4452;color:var(--txt)}
+.zone-editor .tg input{position:absolute;opacity:0;pointer-events:none}
+.zone-editor .tg .box{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border:1.5px solid #4a5563;border-radius:5px;color:#0b0d10}
+.zone-editor .tg.on{background:#4ade8018;border-color:#4ade8088;color:var(--txt)}
+.zone-editor .tg.on .box{background:var(--ok);border-color:var(--ok)}
+.zone-editor .tg.dis{opacity:.45;cursor:not-allowed}
+.zone-editor .tg:focus-within{outline:2px solid #5b6675;outline-offset:1px}
+.zone-editor .swatch{display:inline-flex;align-items:center;justify-content:center;position:relative;width:22px;height:22px;padding:0;border-radius:99px;border:2px solid #0b0d10;box-shadow:0 0 0 1px #3a4452;color:#0b0d10;cursor:pointer;flex:none}
+.zone-editor .swatch:hover{box-shadow:0 0 0 2px #9aa4b2}
+.zone-editor .swatch.sel{box-shadow:0 0 0 2px #fff}
+.zone-editor .swatch.custom{background:conic-gradient(#f87171,#fbbf24,#4ade80,#38bdf8,#a78bfa,#f472b6,#f87171);color:#fff}
+.zone-editor .swatch.custom input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;padding:0;border:0}
+.zone-editor .chip{display:inline-flex;align-items:center;gap:4px;border-width:2px}
+.zone-editor .chip.add{padding:2px 7px;border:1px dashed #4a5563;color:var(--mut)}
+.zone-editor .chip.add:hover,.zone-editor .chip.add.sel{border-style:solid;border-color:var(--txt);color:var(--txt)}

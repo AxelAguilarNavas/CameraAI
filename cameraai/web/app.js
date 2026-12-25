@@ -6,6 +6,7 @@ function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;      // la CSP bloquea style="" como atributo; por CSSOM sí se permite
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (v === true) el.setAttribute(k, '');
     else if (v !== false && v != null) el.setAttribute(k, v);
@@ -32,6 +33,7 @@ const state = { user: null, setup: false, cameras: [], layout: localStorage.getI
 const LAYOUTS = { '1x1': [1, 1], '2x2': [2, 2], '3x2': [3, 2], '3x3': [3, 3] };
 const ZONE_COLOR = { count: '#38bdf8', ignore: '#f87171' };
 const ZONE_PALETTE = ['#38bdf8', '#34d399', '#fbbf24', '#a78bfa', '#f472b6', '#fb923c', '#2dd4bf', '#f87171'];
+const ZONE_COLOR_NAMES = ['Celeste', 'Verde', 'Ámbar', 'Violeta', 'Rosa', 'Naranja', 'Turquesa', 'Rojo'];
 const zcol = z => z.color || ZONE_COLOR[z.kind];
 const ZONE_TXT = { count: 'Contar', ignore: 'Ignorar' };
 const HEAT_PERIODS = [[15, '15 min'], [60, '1 hora'], [1440, '24 horas'], [10080, '7 días']];
@@ -41,6 +43,11 @@ function fmtInterval(s) {
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60), r = s % 60;
   return r ? `${m} min ${r} s` : `${m} min`;
+}
+// Opción activable (casilla + etiqueta en una sola pastilla; verde-claro cuando está activa).
+function tg(cb, label, help) {
+  return h('label', { class: 'tg' + (cb.checked ? ' on' : '') + (cb.disabled ? ' dis' : ''), title: help },
+    cb, h('span', { class: 'box' }, cb.checked ? icon('check', 11) : null), h('span', {}, label));
 }
 const GENDER_TXT = { F: 'Mujer', M: 'Hombre', '?': 'Indeterminado' };
 const STATE_TXT = {
@@ -177,9 +184,6 @@ class Cell {
     setLabel(this.btnAi, 'ai', 'IA: conteo');
     this.btnZones = tip(h('button', { onclick: () => { this.toggleMenu(false); this.startEdit(); } }, ...withIcon('zone', 'Configuración de zonas')),
       'Dibuje secciones sobre la imagen y elija qué medir en cada una: personas, sexo, edad y cada cuánto guardar el historial. También sirve para excluir áreas del conteo.');
-    this.btnHeat = tip(h('button', { onclick: () => this.setHeat(!this.heatOn) }),
-      'Superpone un mapa de colores: rojo donde la gente permanece más tiempo, azul donde menos. Se acumula mientras la IA está activa.');
-    setLabel(this.btnHeat, 'heat', 'Mapa de calor');
     this.btnSnap = tip(h('button', { onclick: () => this.snapshot() }),
       'Descarga una foto de este instante (JPG) a su equipo. No se guarda en el servidor.');
     setLabel(this.btnSnap, 'capture', 'Captura');
@@ -193,7 +197,7 @@ class Cell {
       this.btnPlay,
       tip(h('div', { class: 'audio' }, this.btnMute, this.vol), 'Activa o silencia el audio en vivo y ajusta el volumen. El audio nunca se graba ni se guarda.'),
       tip(h('div', { class: 'opt' }, this.sel), 'Principal: más detalle y más consumo de red. Secundaria: más ligera; es la que usa la rejilla y la IA.'),
-      this.btnAi, this.btnZones, this.btnHeat, this.btnSnap, this.btnFs, btnSwap, this.btnClose);
+      this.btnAi, this.btnZones, this.btnSnap, this.btnFs, btnSwap, this.btnClose);
     this.btnMenu = h('button', { class: 'menu-btn', title: 'Opciones de la cámara', 'aria-label': 'Opciones de la cámara', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); this.toggleMenu(); } }, icon('more', 18));
     this.btnInfo = h('button', { class: 'menu-btn info-btn', title: 'Información del agente de IA', 'aria-label': 'Información del agente de IA', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); this.toggleInfo(); } }, icon('info', 18));
     this.info = h('div', { class: 'menu info-panel', hidden: true });
@@ -225,7 +229,6 @@ class Cell {
 
   async setHeat(on) {
     this.heatOn = on;
-    this.btnHeat.classList.toggle('active', on);
     clearInterval(this.heatTimer);
     if (on) { await this.loadHeat(); this.heatTimer = setInterval(() => this.loadHeat(), 10000); }
     else { this.heat = null; this.drawZones(); }
@@ -422,10 +425,17 @@ class Cell {
   }
 
   colorRow(obj) {
-    const cur = obj.color || ZONE_COLOR[obj.kind || 'count'];
-    return h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Color:'),
-      ...ZONE_PALETTE.map(c => h('button', { class: c === cur ? 'swatch sel' : 'swatch', style: `background:${c}`, title: 'Color de la zona', 'aria-label': 'Color ' + c,
-        onclick: () => { obj.color = c; this.renderEditor(); this.drawZones(); } })));
+    const cur = (obj.color || ZONE_COLOR[obj.kind || 'count']).toLowerCase();
+    const set = c => { obj.color = c.toLowerCase(); this.renderEditor(); this.drawZones(); };
+    const sw = ZONE_PALETTE.map((c, i) => h('button', { type: 'button', class: c === cur ? 'swatch sel' : 'swatch', style: `background:${c}`,
+      title: ZONE_COLOR_NAMES[i], 'aria-label': 'Color ' + ZONE_COLOR_NAMES[i], 'aria-pressed': c === cur ? 'true' : 'false', onclick: () => set(c) },
+      c === cur ? icon('check', 12) : null));
+    const custom = ZONE_PALETTE.includes(cur) ? null : cur;                        // color propio fuera de la paleta
+    const pick = h('input', { type: 'color', value: custom || cur, 'aria-label': 'Otro color' });
+    pick.addEventListener('change', () => set(pick.value));
+    const other = h('label', { class: custom ? 'swatch custom sel' : 'swatch custom', title: 'Otro color…', style: custom ? `background:${custom}` : '' }, pick,
+      custom ? icon('check', 12) : icon('plus', 12));
+    return h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Color'), h('div', { class: 'swatches' }, ...sw, other));
   }
 
   // Bloque de funciones de una zona (obj = la zona seleccionada o los valores por defecto de la nueva).
@@ -437,7 +447,7 @@ class Cell {
         if (cb.checked && !ed.consent) { if (!confirm(CONSENT_TXT)) { cb.checked = false; return; } ed.consent = true; }
         obj[key] = cb.checked; this.renderEditor();
       });
-      return h('label', { class: 'chk', title: avail ? help : 'Faltan los modelos. Ejecute: python tools/fetch_models.py demografia' }, cb, label);
+      return tg(cb, label, avail ? help : 'Faltan los modelos. Ejecute: python tools/fetch_models.py demografia');
     };
     const counting = kindOf() === 'count';
     const pc = h('input', { type: 'checkbox' }); pc.checked = counting;
@@ -446,9 +456,9 @@ class Cell {
       if (!pc.checked) { obj.gender = obj.age = obj.store = false; } else { obj.store = true; }
       this.renderEditor(); this.drawZones();
     });
-    const people = h('label', { class: 'chk', title: 'Marcada: se cuentan las personas dentro de la zona. Desmarcada: la zona se excluye del conteo (la IA ignora lo que haya allí).' }, pc, 'Personas');
+    const people = tg(pc, 'Personas', 'Activada: se cuentan las personas dentro de la zona. Desactivada: la zona se excluye del conteo (la IA ignora lo que haya allí).');
     if (!counting) {
-      return h('div', { class: 'zsettings' }, h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Medir:'), people), this.colorRow(obj),
+      return h('div', { class: 'zsettings' }, h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Medir'), people), this.colorRow(obj),
         h('div', { class: 'note' }, 'Zona excluida: las personas dentro de ella no se cuentan (ni en el total, ni en el mapa de calor, ni en otras zonas).'));
     }
     const store = h('input', { type: 'checkbox' }); store.checked = !!obj.store;
@@ -459,12 +469,13 @@ class Cell {
     rng.addEventListener('input', () => { obj.interval = +rng.value; lab.textContent = `cada ${fmtInterval(obj.interval)}`; });
     return h('div', { class: 'zsettings' },
       this.colorRow(obj),
-      h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Medir:'), people,
-        feat('gender', 'Sexo', 'Estima el sexo aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'),
-        feat('age', 'Edad', 'Estima el rango de edad aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).')),
-      h('div', { class: 'row-ed' },
-        h('label', { class: 'chk', title: 'Guarda un registro con el desglose completo (promedio, mínimo y máximo de personas y, si están activados, sexo y edad).' }, store, 'Guardar historial'),
-        rng, lab));
+      h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Medir'),
+        h('div', { class: 'tgs' }, people,
+          feat('gender', 'Sexo', 'Estima el sexo aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'),
+          feat('age', 'Edad', 'Estima el rango de edad aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'))),
+      h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Historial'),
+        tg(store, 'Guardar', 'Guarda un registro con el desglose completo (promedio, mínimo y máximo de personas y, si están activados, sexo y edad).'),
+        h('span', { class: 'lbl-s' }, 'Frecuencia'), rng, lab));
   }
 
   renderEditor() {
@@ -502,7 +513,9 @@ class Cell {
       ...(ed.min ? [h('span', { class: 'ed-sub' }, ed.draft.length ? `${ed.draft.length} puntos` : `${ed.zones.length} zonas`)] : []), toggle);
     if (ed.min) { this.editor.replaceChildren(head); return; }
     this.editor.replaceChildren(head, ...parts,
-      ...(chips.length ? [h('div', { class: 'chips' }, h('span', { class: 'lbl-s' }, 'Zonas:'), ...chips)] : []),
+      ...(chips.length ? [h('div', { class: 'chips' }, h('span', { class: 'lbl-s' }, 'Zonas'), ...chips,
+        h('button', { class: ed.sel == null ? 'chip add sel' : 'chip add', title: 'Agregar una zona nueva: marque sus puntos sobre la imagen', 'aria-label': 'Agregar zona',
+          onclick: () => { ed.sel = null; this.renderEditor(); this.drawZones(); if (this.nameInput) this.nameInput.focus(); } }, icon('plus', 13)))] : []),
       h('div', { class: 'row-ed end' }, h('button', { onclick: () => this.stopEdit() }, 'Cancelar'),
         h('button', { class: 'primary', onclick: () => this.saveZones() }, 'Guardar zonas')));
   }
