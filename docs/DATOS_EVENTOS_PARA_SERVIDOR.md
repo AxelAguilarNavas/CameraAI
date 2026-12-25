@@ -21,7 +21,7 @@ personas, credenciales de cámaras. Las cajas por persona existen solo en memori
 **no forman parte** de lo que debe viajar al servidor.
 
 ## 3. Conteo total por cámara — `ai_history`
-Un punto cada **10 s** (`HISTORY_EVERY`), retención local **24 h**.
+Un punto cada **10 s** (`HISTORY_EVERY`), retención local **16 h**.
 
 | Campo | Tipo | Significado |
 |---|---|---|
@@ -33,7 +33,7 @@ Regla de zonas: "ignorar" gana a "contar". Si la cámara tiene zonas de conteo, 
 alguna; si no, cuentan todas las no excluidas. Una persona en dos zonas cuenta en ambas, pero **una sola vez** en el total.
 
 ## 4. Historial por zona — `zone_history` (el dato más rico)
-Un registro por zona cada `interval` segundos (configurable **10–600 s**, por defecto 60). Retención local **14 días**.
+Un registro por zona cada `interval` segundos (configurable **10–600 s**, por defecto 60). Retención local **16 h**.
 Solo se registran zonas de tipo `count` con "Guardar historial" activado.
 
 | Campo | Tipo | Significado |
@@ -96,7 +96,7 @@ Etiquetas exactas, en este orden: **`0-20`, `21-40`, `41-60`, `61-80`, `81-100`*
   para poder cambiar los rangos otra vez sin ambigüedad; **hoy los registros no lo traen**.
 
 ## 5. Demografía por cámara (instante) — `ai_demo_history`
-Solo si la cámara tiene edad/sexo activado (`ai_demo`). Un punto cada 10 s, retención **24 h**.
+Solo si la cámara tiene edad/sexo activado (`ai_demo`). Un punto cada 10 s, retención **16 h**.
 `resumen` (conteos del instante, sin datos por persona):
 ```json
 {"F": {"21-40": 1, "41-60": 2}, "M": {"0-20": 1}, "?": 0, "sin_rostro": 1}
@@ -112,7 +112,7 @@ Acumula **persona-segundos** por celda en una cuadrícula **32 columnas × 18 fi
 | `bucket` | Inicio de cubeta (epoch s, cubetas de **600 s**) |
 | `cells` | JSON `{"<índice>": persona_segundos}`; `índice = fila*32 + columna`; solo celdas con valor |
 
-Retención local **7 días**. Suma las cubetas de una ventana para obtener el mapa; la cuadrícula es relativa al
+Retención local **16 h**. Suma las cubetas de una ventana para obtener el mapa; la cuadrícula es relativa al
 fotograma, así que mapas de cámaras distintas no son comparables entre sí sin la zona/escena.
 
 ## 7. Palabras detectadas en el audio — `kw_events` (solo eventos)
@@ -126,7 +126,7 @@ Función opcional, apagada por defecto, con consentimiento. **Se guarda solo el 
 | `cat` | text | `mal_sonante` (lista básica) o `personalizada` (lista del usuario) |
 | `conf` | float | Confianza del reconocimiento (0–1; mínimo aceptado 0,5) |
 
-Retención local **14 días**. Puede haber varios eventos con la misma `ts` si el audio es continuo. Precisión limitada
+Retención local **16 h**. Puede haber varios eventos con la misma `ts` si el audio es continuo. Precisión limitada
 (audio de cámara a 8 kHz): úselo como indicador, no como prueba. **Dato sensible**: no cruzarlo con identidad de personas.
 
 ## 8. Metadatos de contexto (sin credenciales)
@@ -161,7 +161,7 @@ Retención local **14 días**. Puede haber varios eventos con la misma `ts` si e
 ## 11. Cosas a decidir con el equipo del servidor
 1. `site_id`/`agent_id` y alta de sitios (el agente aún no los tiene).
 2. Qué tablas se envían (recomendado: `zone_history`, `ai_history`, `ai_heat`, `kw_events`) y con qué retención.
-3. Zona horaria del cliente para agrupar por hora/día (el agente solo guarda UTC).
+3. Zona horaria del cliente para agrupar por hora/día. El agente guarda y envía todo en UTC; su ajuste «Franja horaria» (Configuración) solo cambia cómo se muestran las horas y los CSV **en el equipo** y **no viaja** en el contrato (los eventos rechazan campos extra). Si el servidor la necesita, hay que acordar un campo nuevo en el contrato.
 4. Cómo identificar la versión de los rangos de edad (`age_scheme`) y qué hacer con agentes sin actualizar.
 5. Estadísticas esperadas (ocupación por hora, picos, perfil demográfico, mapas de calor, alertas por palabras) para
    confirmar que el nivel de agregación actual alcanza (no hay entradas/salidas ni visitantes únicos).

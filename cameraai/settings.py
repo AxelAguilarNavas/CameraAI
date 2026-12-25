@@ -7,10 +7,15 @@ import ipaddress
 import re
 
 SITE_NAME_MAX = 60
-BACKUP_MIN, BACKUP_MAX, BACKUP_DEFAULT = 5, 1440, 60       # minutos entre envíos
+RETENTION_HOURS = 16                                    # máximo que el equipo conserva cualquier dato (conteos, zonas, calor, palabras)
+RETENTION_SECONDS = RETENTION_HOURS * 3600
+RETENTION_MINUTES = RETENTION_HOURS * 60
+BACKUP_MIN, BACKUP_MAX, BACKUP_DEFAULT = 5, RETENTION_MINUTES, 60    # minutos entre envíos (nunca más que la retención)
 DEFAULTS = {"site_name": "", "server_host": "", "backup_minutes": BACKUP_DEFAULT,
             "server_https": True,            # HTTPS por defecto; HTTP solo para pruebas en red local
-            "send_keywords": False}          # eventos de palabras en audio: solo con autorización expresa del cliente
+            "send_keywords": False,
+            "delete_after_send": False,      # borrar del equipo lo que el servidor ya confirmó (apagado: se conserva para las gráficas)
+            "timezone": ""}                  # "" = la del equipo; si no, nombre IANA (America/Mexico_City)          # eventos de palabras en audio: solo con autorización expresa del cliente
 
 _LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 
@@ -96,3 +101,74 @@ def clean_backup_minutes(v) -> int:
     if not BACKUP_MIN <= n <= BACKUP_MAX:
         raise ValueError(f"El intervalo debe estar entre {BACKUP_MIN} minutos y {BACKUP_MAX // 60} horas.")
     return n
+
+
+# ---------------------------------------------------------------- franja horaria
+def clean_timezone(v: str) -> str:
+    """"" = usar la zona del equipo; si no, un nombre IANA existente (America/Mexico_City, UTC…)."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    v = str(v).strip()
+    if not v:
+        return ""
+    bad = ValueError("Franja horaria no reconocida. Elija una de la lista.")
+    if not re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", v):
+        raise bad
+    try:
+        ZoneInfo(v)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise bad
+    return v
+
+
+def tz_for(name: str):
+    """tzinfo de la franja configurada; vacío (o ilegible) = la zona del equipo."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return datetime.now().astimezone().tzinfo
+
+
+def fmt_ts(ts: float, name: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
+    from datetime import datetime
+    return datetime.fromtimestamp(ts, tz_for(name)).strftime(fmt)
+
+
+def utc_offset_min(name: str, ts: float = None) -> int:
+    import time as _t
+    from datetime import datetime
+    off = datetime.fromtimestamp(ts if ts is not None else _t.time(), tz_for(name)).utcoffset()
+    return int(off.total_seconds() // 60) if off else 0
+
+
+def offset_label(minutes: int) -> str:
+    sign = "+" if minutes >= 0 else "−"
+    m = abs(minutes)
+    return f"UTC{sign}{m // 60:02d}:{m % 60:02d}"
+
+
+def list_timezones(now: float = None) -> list:
+    """[{name, offset_min}] ordenadas por nombre (los Etc/* y alias técnicos se omiten; UTC se conserva)."""
+    from zoneinfo import available_timezones
+    out = []
+    for n in sorted(available_timezones()):
+        if n.startswith(("Etc/", "posix", "right", "SystemV/")) or n in ("localtime", "Factory") or "/" not in n and n != "UTC":
+            continue
+        out.append({"name": n, "offset_min": utc_offset_min(n, now)})
+    return out
+
+
+def system_timezone_label() -> str:
+    """Nombre de la zona del equipo si se puede saber (macOS/Linux), si no, la abreviatura."""
+    import os
+    import time as _t
+    try:
+        p = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in p:
+            return p.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return _t.tzname[0]

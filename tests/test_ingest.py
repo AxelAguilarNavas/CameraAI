@@ -253,22 +253,119 @@ def test_error_interno_del_servidor_se_reintenta_sin_perder_datos(env):
 @pytest.mark.parametrize("resp,texto", [((401, {"error": "x"}), "API Key"), ((429, {"error": "x"}), "429"),
                                         ((500, {"error": "x"}), "inesperada"), ((400, {"error": "sobre"}), "inesperada"),
                                         (IngestNetworkError("sin ruta"), "Sin conexión")])
-def test_errores_de_envio_no_pierden_datos_y_usan_retroceso_exponencial(env, resp, texto):
+def test_si_falla_el_envio_espera_a_la_siguiente_actualizacion_sin_perder_datos(env, resp, texto):
     db, cid, srv, sender = env
     seed(db, cid, counts=False, heat=False)
     clock = [1000.0]
     sender.clock = lambda: clock[0]
-    srv.fail_next = [resp, resp, resp]
-    esperas = []
-    for _ in range(3):
+    srv.fail_next = [resp, resp]
+    for _ in range(2):
+        n = len(srv.requests)
         st = sender.run_once()
         assert st["state"] == "error" and texto in st["last_error"] and st["pending"] == 2
-        esperas.append(sender.next_at - clock[0])
+        assert sender.next_at - clock[0] == 3600                  # no insiste: espera el intervalo configurado (60 min)
         clock[0] = sender.next_at
-    assert esperas == [2, 4, 8]                                # retroceso exponencial
-    assert db.ingest_state_get("cursors", {}) == {}            # nada se marcó como enviado
+    assert db.ingest_state_get("cursors", {}) == {}               # nada se marcó como enviado
+    st = sender.run_once()                                        # vuelve la conexión: se envía todo lo acumulado
+    assert st["state"] == "ok" and st["pending"] == 0 and len(srv.of_type("zone_history")) == 2
+
+
+def test_sin_internet_el_hilo_no_reintenta_antes_de_la_siguiente_actualizacion(env):
+    db, cid, srv, sender = env
+    seed(db, cid, counts=False, heat=False)
+    clock = [5000.0]
+    sender.clock = lambda: clock[0]
+    sender.next_at = clock[0]
+    srv.fail_next = [IngestNetworkError("sin ruta")]
+    sender.run_once()
+    n = len(srv.requests)
+    for t in (60, 600, 3000):                                     # aunque pase el tiempo, sin llegar al intervalo
+        clock[0] = 5000 + t
+        assert clock[0] < sender.next_at
+    assert len(srv.requests) == n
+    db.settings_set({"backup_minutes": 5})
+    sender.reschedule(5)
+    assert sender.next_at - clock[0] > 0
+
+
+def test_la_acumulacion_se_envia_completa_aunque_pasen_varios_ciclos_sin_internet(env):
+    db, cid, srv, sender = env
+    clock = [NOW * 1.0]
+    sender.clock = lambda: clock[0]
+    srv.fail_next = [IngestNetworkError("sin ruta")] * 3
+    for i in range(3):                                            # tres ciclos sin internet; entran datos nuevos
+        db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=BASE + i * 100)
+        assert sender.run_once()["state"] == "error"
+        clock[0] += 3600
+    assert srv.of_type("zone_history") == []
     st = sender.run_once()
-    assert st["state"] == "ok" and sender.fails == 0 and sender.next_at - clock[0] == 3600     # vuelve al intervalo configurado
+    assert st["state"] == "ok" and len(srv.of_type("zone_history")) == 3 and st["pending"] == 0
+
+
+def test_borrado_tras_enviar_solo_si_esta_activado_y_solo_lo_confirmado(env):
+    db, cid, srv, sender = env
+    seed(db, cid)
+    def filas():
+        with db._conn() as c:
+            return tuple(c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("ai_history", "zone_history", "ai_heat"))
+    assert filas() == (120, 2, 4)
+    sender.run_once()                                            # apagado por defecto: se conserva todo
+    assert filas() == (120, 2, 4)
+    db.ingest_state_set("cursors", {})
+    db.settings_set({"delete_after_send": True})
+    sender.run_once()                                            # confirmado (duplicados cuentan): se borra lo enviado
+    cuentas, zonas, calor = filas()
+    assert zonas == 0 and cuentas <= 6 and calor == 2            # quedan la cubeta abierta (aún no enviada) y la vacía (sin nada que enviar)
+    with db._conn() as c:
+        assert {r[0] for r in c.execute("SELECT bucket FROM ai_heat")} == {NOW // 600 * 600, BASE + 1200}
+    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=BASE + 9000)
+    assert filas()[1] == 1                                       # lo nuevo (pendiente) no se toca
+    sender.run_once()
+    assert filas()[1] == 0 and len(srv.of_type("zone_history")) == 3
+
+
+def test_con_fallo_no_se_borra_nada_aunque_este_activado(env):
+    db, cid, srv, sender = env
+    seed(db, cid)
+    db.settings_set({"delete_after_send": True})
+    srv.fail_next = [IngestNetworkError("sin ruta")]
+    assert sender.run_once()["state"] == "error"
+    with db._conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM ai_history").fetchone()[0] == 120 and c.execute("SELECT COUNT(*) FROM zone_history").fetchone()[0] == 2
+
+
+def test_todo_se_purga_a_las_16_horas_enviado_o_no(env):
+    from cameraai.settings import RETENTION_SECONDS
+    db, cid, srv, sender = env
+    assert RETENTION_SECONDS == 16 * 3600
+    ahora = time.time()
+    viejo, justo = ahora - RETENTION_SECONDS - 60, ahora - RETENTION_SECONDS + 600
+    with db._conn() as c:
+        for ts in (viejo, justo):
+            c.execute("INSERT INTO ai_history VALUES(?,?,?)", (cid, ts, 2))
+            c.execute("INSERT INTO ai_demo_history VALUES(?,?,?)", (cid, ts, "{}"))
+    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=viejo)
+    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=justo)
+    db.kw_event_add(cid, "a", "personalizada", 0.9, ts=viejo)
+    db.kw_event_add(cid, "b", "personalizada", 0.9, ts=justo)
+    db.ai_write(cid, 1, [], 5.0, "m", history=True)                 # dispara la purga de conteos y demografía
+    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=ahora)
+    db.kw_event_add(cid, "c", "personalizada", 0.9, ts=ahora)
+    with db._conn() as c:
+        n = lambda t, col: c.execute(f"SELECT COUNT(*) FROM {t} WHERE {col}<?", (ahora - RETENTION_SECONDS,)).fetchone()[0]
+        assert (n("ai_history", "ts"), n("ai_demo_history", "ts"), n("zone_history", "ts"), n("kw_events", "ts")) == (0, 0, 0, 0)
+        assert c.execute("SELECT COUNT(*) FROM ai_history WHERE ts=?", (justo,)).fetchone()[0] == 1       # lo reciente se conserva
+
+
+def test_las_consultas_y_la_frecuencia_nunca_pasan_de_16_horas(api):
+    c, db, srv, sender = api
+    assert c.put("/api/settings", json={"backup_minutes": 960}).status_code == 200
+    assert c.put("/api/settings", json={"backup_minutes": 961}).status_code == 422
+    db.settings_set({"backup_minutes": 1440})                      # valor guardado por una versión anterior
+    assert c.get("/api/settings").json()["backup_minutes"] == 960
+    cid = db.add_camera(name="Salón", ip="192.168.1.5", brand="generica", created_at=time.time())
+    assert c.get(f"/api/cameras/{cid}/heatmap?minutes=20000").json()["minutes"] == 960
+    assert c.get(f"/api/cameras/{cid}/keywords?minutes=20000").json()["minutes"] == 960
 
 
 def test_la_api_key_nunca_aparece_en_el_estado_ni_en_errores(env):
@@ -487,3 +584,45 @@ def test_api_acepta_url_pegada_y_toma_https_del_esquema(api):
     assert r.json()["server_host"] == "eventos.ejemplo.com" and r.json()["server_https"] is True
     assert c.put("/api/settings", json={"server_host": "https://usuario:clave@host/"}).status_code == 422
     assert c.put("/api/settings", json={"server_host": "ftp://host"}).status_code == 422
+
+
+# ---------------------------------------------------------------- franja horaria
+def test_api_franja_horaria_valida_guarda_y_aparece_en_el_estado(api):
+    c, db, srv, sender = api
+    assert c.get("/api/settings").json()["timezone"] == ""
+    r = c.put("/api/settings", json={"timezone": "America/Mexico_City"})
+    assert r.status_code == 200 and r.json()["timezone"] == "America/Mexico_City"
+    assert c.get("/api/state").json()["timezone"] == "America/Mexico_City"
+    for malo in ["Marte/Olimpo", "../etc/passwd", "America/Mexico City", "x" * 70, "UTC;rm"]:
+        assert c.put("/api/settings", json={"timezone": malo}).status_code == 422
+    assert c.get("/api/settings").json()["timezone"] == "America/Mexico_City"      # lo inválido no cambió nada
+    assert c.put("/api/settings", json={"timezone": ""}).json()["timezone"] == ""    # vuelve a la del equipo
+
+
+def test_lista_de_franjas_incluye_offsets_y_la_del_equipo(api):
+    c, db, srv, sender = api
+    j = c.get("/api/timezones").json()
+    z = {x["name"]: x["offset_min"] for x in j["zones"]}
+    assert z["America/Mexico_City"] in (-360, -300) and z["Asia/Kolkata"] == 330 and "UTC" in z
+    assert not any(n.startswith("Etc/") for n in z) and "name" in j["system"] and "offset_min" in j["system"]
+    anon = TestClient(server.create_app(db, api[0].app.state.gateway, start_gateway=False), headers={"X-CameraAI": "1"})
+    assert anon.get("/api/timezones").status_code == 401
+
+
+def test_formato_de_horas_segun_la_franja():
+    from cameraai import settings as st
+    ts = 1798179036                                              # 2026-12-25 06:10:36 UTC
+    assert st.fmt_ts(ts, "UTC") == "2026-12-25 06:10:36"
+    assert st.fmt_ts(ts, "Asia/Kolkata") == "2026-12-25 11:40:36"
+    assert st.fmt_ts(ts, "America/Mexico_City", "%H:%M") == "00:10"
+    assert st.utc_offset_min("Asia/Kolkata") == 330 and st.offset_label(330) == "UTC+05:30" and st.offset_label(-360) == "UTC−06:00"
+    assert st.clean_timezone("  ") == "" and st.tz_for("Zona/Rota") is not None       # una zona ilegible no rompe
+
+
+def test_csv_de_palabras_incluye_hora_local_en_la_franja_configurada(api):
+    c, db, srv, sender = api
+    cid = db.add_camera(name="Salón", ip="192.168.1.5", brand="generica", created_at=time.time())
+    db.kw_event_add(cid, "ayuda", "personalizada", 0.9, ts=1798179036)
+    c.put("/api/settings", json={"timezone": "Asia/Kolkata"})
+    t = c.get(f"/api/cameras/{cid}/keywords/events.csv").text.splitlines()
+    assert t[0].startswith("fecha_hora_utc,fecha_hora_local,palabra") and t[1].startswith("2026-12-25 06:10:36,2026-12-25 11:40:36,ayuda")

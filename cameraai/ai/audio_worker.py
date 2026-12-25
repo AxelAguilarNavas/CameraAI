@@ -122,6 +122,8 @@ def main():
         raise SystemExit("Faltan vosk o el modelo de español: python tools/fetch_models.py voz")
     if a.wav:
         return run_wav(a.wav, [x for x in a.words.split(",") if x.strip()], a.profanity)
+    from ..instance import guard_worker
+    _lock = guard_worker("worker-voz", "Detección de palabras")
     db = Database()
     kw.Spotter.load_model()
     print("Detección de palabras lista (modelo vosk-es)", flush=True)

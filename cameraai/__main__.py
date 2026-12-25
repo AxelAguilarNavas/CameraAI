@@ -84,8 +84,46 @@ def start_browser_thread(a):
     threading.Thread(target=open_browser_when_ready, args=(a.host, a.port), daemon=True).start()
 
 
+def claim_server(a):
+    """Instancia única: devuelve el bloqueo del servidor, o None si ya hay otro en marcha (o el puerto está ocupado)
+    y se informó al usuario. Un hijo del supervisor --reload no lo toma otra vez: ya lo tiene su padre."""
+    from . import instance
+    if instance.held_by_parent():
+        return instance.InstanceLock("server")          # sin tomar: solo como marcador; el padre lo posee
+    lock = instance.InstanceLock("server")
+    if not lock.acquire(wait=3.0, host=a.host, port=a.port):
+        info = lock.holder()
+        port = info.get("port", a.port)
+        host = info.get("host", a.host)
+        url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}/"
+        print(f"CameraAI ya está en ejecución (pid {info.get('pid', '?')}) en {url}\n"
+              "No se inicia otra instancia. Para reiniciarla: ./reiniciar.sh", flush=True)
+        if not (getattr(a, "no_browser", False) or os.environ.get("CAMERAAI_NO_BROWSER") == "1"):
+            import webbrowser
+            try:
+                webbrowser.open(url)                    # el usuario solo quería abrir la aplicación
+            except Exception:
+                pass
+        return None
+    import socket
+    probe = "127.0.0.1" if a.host in ("0.0.0.0", "::", "") else a.host
+    try:
+        with socket.create_connection((probe, a.port), timeout=1):
+            busy = True
+    except OSError:
+        busy = False
+    if busy:
+        lock.release()
+        print(f"El puerto {a.port} está ocupado por otro programa. Use --port con otro número.", flush=True)
+        sys.exit(1)
+    return lock
+
+
 def cmd_run_reload(a, poll=1.0):
     """Supervisor de desarrollo: ejecuta `run` en un subproceso y lo reinicia al cambiar el código."""
+    lock = claim_server(a)
+    if lock is None:
+        return
     root = Path(__file__).resolve().parent
     args = [sys.executable, "-m", "cameraai", "run", "--host", a.host, "--port", str(a.port), "--model", a.model]
     if a.no_ai:
@@ -98,7 +136,8 @@ def cmd_run_reload(a, poll=1.0):
     try:
         while True:
             seen = snapshot_py(root)
-            child = subprocess.Popen(args, start_new_session=(os.name == "posix"))
+            child = subprocess.Popen(args, start_new_session=(os.name == "posix"),
+                                     env={**os.environ, "CAMERAAI_INSTANCE_PARENT": str(os.getpid())})
             changed = False
             while not changed:
                 time.sleep(poll)
@@ -127,6 +166,9 @@ def cmd_run(a):
 
     from .server import create_app
 
+    lock = claim_server(a)
+    if lock is None:
+        return
     start_browser_thread(a)
     ai_proc = None
     if not a.no_ai:
@@ -147,6 +189,7 @@ def cmd_run(a):
         for proc in (ai_proc, kw_proc):
             if proc and proc.poll() is None:
                 proc.terminate()
+        lock.release()
 
 
 def main():

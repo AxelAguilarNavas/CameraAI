@@ -17,7 +17,7 @@ HEAT_COLS, HEAT_ROWS = 32, 18
 MAX_ZONES = 20
 MIN_AREA = 1e-4
 MIN_INTERVAL, MAX_INTERVAL, DEFAULT_INTERVAL = 10, 600, 60   # segundos entre registros de historial
-HISTORY_KEEP_DAYS = 14
+HISTORY_KEEP_MINUTES = 16 * 60                  # igual que settings.RETENTION_MINUTES
 
 
 def anchor(box):

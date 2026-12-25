@@ -14,7 +14,7 @@ opcional de palabras en el audio. Pensado para las cámaras que ya tienen los cl
 - **Conteo de personas** (YOLOX + ONNX Runtime) con recuadros en la imagen.
 - **Configuración de zonas:** dibujar zonas de conteo o de exclusión, con color propio, y elegir qué medir en cada una
   (personas, sexo, edad) y cada cuánto guardar su historial (10 s a 10 min), con desglose, gráfico y CSV.
-- **Mapa de calor** de presencia (15 min a 7 días).
+- **Mapa de calor** de presencia (15 min a 16 h).
 - **Envío de resúmenes a CameraAI Server** (opcional): servidor y API Key en Configuración; solo conteos, historial por zona, mapa de calor y, si se autoriza, palabras; nunca imágenes ni audio (`docs/ENVIO_AL_SERVIDOR.md`).
 - **Edad y sexo aproximados** (opcional, apagado por defecto) y **palabras en el audio** (POC, opcional, apagado por defecto).
 
@@ -77,6 +77,7 @@ Stack: Python 3.12, FastAPI, SQLite + Fernet, go2rtc, ffmpeg, ONNX Runtime y Ope
 ```bash
 python -m pytest tests -q                   # pruebas automáticas
 ./reiniciar.sh                              # reinicia el servidor con --reload (se actualiza al guardar un .py)
+# Solo puede haber una instancia por carpeta de datos: un segundo arranque avisa y no inicia otra.
 python tools/fake_camera.py                 # cámara RTSP simulada, sin hardware
 python tools/benchmark.py                   # rendimiento de la IA en este equipo
 python -m cameraai discover | audit inventario.csv salida.csv | create-user NOMBRE

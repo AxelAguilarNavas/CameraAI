@@ -10,7 +10,8 @@ en la ventana **Configuración** de la aplicación. Datos que se envían: `docs/
 | Servidor | IP o nombre con puerto opcional (`192.168.1.50`, `eventos.ejemplo.com:8443`). Vacío = no se envía nada. |
 | Usar HTTPS | Activo por defecto. Apagarlo pide confirmación (la API Key y los datos viajarían sin cifrar); solo para pruebas en red local. |
 | API Key | **Solo escritura**: se guarda cifrada (Fernet, igual que las claves de cámara), nunca se devuelve al navegador, ni se escribe en logs, estado o auditoría (la auditoría solo dice «configurada/quitada»). Campo vacío = conservar; botón «Quitar» la elimina. Se valida: ASCII visible, sin espacios, 8–300 caracteres. |
-| Frecuencia | 5 min a 24 h (ciclo normal de envío). «Enviar ahora» adelanta el ciclo. |
+| Frecuencia | 5 min a 16 h (nunca más que la retención local; ciclo normal de envío). «Enviar ahora» adelanta el ciclo. |
+| Eliminar del equipo lo ya enviado | **Apagado por defecto.** Pide confirmación. Al activarlo, lo que el servidor confirma (`accepted`/`duplicate`) se borra de la base local hasta el cursor enviado; lo pendiente no se toca y con fallos no se borra nada. Efecto: las gráficas locales (historial por zona, mapa de calor, conteos) solo muestran lo aún no enviado. |
 | Enviar palabras detectadas | **Apagado por defecto.** Pide confirmar que el cliente lo autorizó. Solo envía eventos **posteriores** a la activación (lo anterior no se envía nunca). Apagarlo descarta el cursor. |
 
 El envío está activo solo si hay servidor **y** API Key. «Probar conexión» guarda lo escrito, consulta `/healthz` y envía un
@@ -22,13 +23,14 @@ lote vacío para comprobar la clave (401 = rechazada; 400 = clave aceptada y sob
   con un **cursor persistente por fuente** (tabla `ingest_state`). Un cursor solo avanza con `accepted`, `duplicate` o un
   rechazo de validación (reintentar no lo arregla; se cuenta y se guarda el motivo de los últimos 5). Un fallo de red, 401, 429,
   5xx o «error interno al guardar» no avanza nada: los datos siguen locales y se reintentan.
-- **Retención local**: lo que el agente borra por retención (24 h conteos, 14 d zonas/palabras, 7 d mapa de calor) y aún no se
-  envió se pierde; con el servidor caído más de 24 h se pierden conteos. El panel muestra «pendientes».
+- **Retención local**: **16 h como máximo para todos los datos** (conteos, historial por zona, mapa de calor, palabras), enviados o no (`RETENTION_HOURS` en `settings.py`). Si el servidor no responde más de 16 h, lo más antiguo se pierde sin haberse enviado. El panel muestra «pendientes».
 - **Tipos y `event_id` estables** (idempotentes): `count` `c-{cam}-{ts}` (una muestra por cámara cada 60 s), `zone_history`
   `zh-{cam}-{zona}-{ts}` (con `age_scheme: "20y-v1"` solo si la zona mide edad), `heat_bucket` `h-{cam}-{cubeta}` (solo cubetas de 10 min
   **ya cerradas**, celdas > 0, índices 0–575), `keyword` `k-{cam}-{ms}-{id}`. Lo no medido se **omite** (ausente ≠ cero).
 - **Lotes** de hasta 500 eventos y 4,5 MB, ~0,6 s entre solicitudes (límite 120/min). 413 → lote a la mitad.
-- **Errores**: retroceso exponencial 2 s → 5 min. Al cambiar de servidor o de API Key se reenvía lo retenido (el servidor
+- **Sin internet o error del servidor**: no se reintenta de inmediato. Los eventos se acumulan en el equipo y se envían todos en la **siguiente actualización programada** (el intervalo configurado).
+- **Hora**: todo se guarda y envía como instante Unix en UTC (correcto con cualquier franja); la franja horaria configurada solo cambia cómo se muestra (interfaz, CSV, capturas).
+- Al cambiar de servidor o de API Key se reenvía lo retenido (el servidor
   deduplica); las palabras nunca retroceden.
 - **Seguridad del cliente HTTP**: verificación TLS siempre activa (sin modo inseguro), **no sigue redirecciones** (el token no
   viaja a otro sitio), tiempo máximo 30 s. Los campos de cada evento son una lista cerrada (el servidor rechaza extras).

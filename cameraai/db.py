@@ -96,6 +96,8 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+from .settings import RETENTION_SECONDS
+
 class Database:
     def __init__(self, path=None, box: SecretBox = None):
         self.path = str(path or (data_dir() / "cameraai.db"))
@@ -257,10 +259,10 @@ class Database:
                        json.dumps(zone_counts or {})))
             if history:
                 c.execute("INSERT INTO ai_history VALUES(?,?,?)", (cam_id, now, count))
-                c.execute("DELETE FROM ai_history WHERE ts<?", (now - 24 * 3600,))
+                c.execute("DELETE FROM ai_history WHERE ts<?", (now - RETENTION_SECONDS,))
                 if demo_summary is not None:
                     c.execute("INSERT INTO ai_demo_history VALUES(?,?,?)", (cam_id, now, json.dumps(demo_summary)))
-                c.execute("DELETE FROM ai_demo_history WHERE ts<?", (now - 24 * 3600,))
+                c.execute("DELETE FROM ai_demo_history WHERE ts<?", (now - RETENTION_SECONDS,))
 
     def ai_demo_history(self, cam_id: int, minutes=60):
         with self._conn() as c:
@@ -269,7 +271,7 @@ class Database:
         return [{"ts": r["ts"], "resumen": json.loads(r["data"])} for r in rows]
 
     # ---------------------------------------------------------------- palabras en audio (solo eventos)
-    KW_KEEP = 14 * 24 * 3600
+    KW_KEEP = RETENTION_SECONDS
 
     def kw_event_add(self, cam_id: int, word: str, cat: str, conf: float, ts=None):
         now = ts or time.time()
@@ -341,7 +343,7 @@ class Database:
             c.execute("COMMIT")
         return self.zones_get(cam_id)
 
-    ZONE_HISTORY_KEEP = 14 * 24 * 3600
+    ZONE_HISTORY_KEEP = RETENTION_SECONDS
 
     def zone_history_add(self, cam_id: int, zone_id: int, name: str, interval: int, data: dict, ts=None):
         now = ts or time.time()
@@ -358,7 +360,7 @@ class Database:
                 for r in rows]
 
     HEAT_BUCKET = 600                 # segundos por cubeta (10 min)
-    HEAT_KEEP = 7 * 24 * 3600
+    HEAT_KEEP = RETENTION_SECONDS
 
     def heat_add(self, cam_id: int, cells: dict):
         if not cells:
@@ -394,10 +396,12 @@ class Database:
 
     # ---------------------------------------------------------------- ajustes de la instalación
     def settings_get(self) -> dict:
-        from .settings import DEFAULTS
+        from .settings import BACKUP_MAX, DEFAULTS
         with self._conn() as c:
             rows = {r["key"]: json.loads(r["value"]) for r in c.execute("SELECT key,value FROM settings")}
-        return {k: rows.get(k, v) for k, v in DEFAULTS.items()}
+        out = {k: rows.get(k, v) for k, v in DEFAULTS.items()}
+        out["backup_minutes"] = min(int(out["backup_minutes"]), BACKUP_MAX)       # valores antiguos (hasta 24 h) se recortan a la retención
+        return out
 
     def settings_set(self, values: dict):
         with self._conn() as c:

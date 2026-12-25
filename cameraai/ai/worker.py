@@ -150,6 +150,8 @@ def main():
     a = ap.parse_args()
     if a.image:
         return run_image(a.image, a.model)
+    from ..instance import guard_worker
+    _lock = guard_worker("worker-ai", "IA de conteo")       # una sola IA por carpeta de datos (evita historial duplicado)
     db = Database()
     det = PersonDetector(a.model)
     print(f"IA lista: modelo {det.model_name}, proveedores {det.providers}", flush=True)

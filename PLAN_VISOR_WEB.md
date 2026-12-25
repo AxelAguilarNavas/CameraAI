@@ -391,3 +391,17 @@ Mediciones en esta MacBook Pro M1 (16 GB), solo la IA (`tools/benchmark.py`; no 
 - Configuración en la ventana Configuración: servidor, HTTPS, API Key (cifrada, solo escritura), frecuencia, palabras (opt-in con confirmación) y estado con «Probar conexión» y «Enviar ahora».
 - Decisión: sin cola duplicada; cursores persistentes sobre las tablas existentes. Solo avanza un cursor con `accepted`/`duplicate`/rechazo de validación.
 - Riesgo abierto: la interpretación del 400 en «Probar conexión» y los límites reales se verifican con el servidor real.
+
+## 23. Franja horaria e instancia única (T-044, T-045)
+- **Franja horaria:** ajuste `timezone` (vacío = la del equipo; si no, nombre IANA validado con `zoneinfo`). `GET /api/timezones` lista las zonas con su desplazamiento actual. Se aplica a la interfaz (`fmtClock`), a los CSV (`fecha_hora_local`) y a los nombres de captura. Todo lo almacenado y enviado sigue en UTC; la franja no se envía al servidor (el contrato rechaza campos extra).
+- **Instancia única:** `cameraai/instance.py` toma un bloqueo del sistema operativo en `<datos>/locks/` (`server`, `worker-ai`, `worker-voz`). El sistema lo libera si el proceso muere, así que no quedan bloqueos viejos. El supervisor `--reload` posee el bloqueo y lo cede a su hijo (variable `CAMERAAI_INSTANCE_PARENT`). Los workers esperan hasta 15 s a que termine el anterior (reinicios). Distintas carpetas de datos (`CAMERAAI_DATA`) = instalaciones distintas, pueden convivir.
+
+## 24. Fallos de envío y borrado tras enviar (T-046)
+- Un fallo no dispara reintentos: se espera al siguiente intervalo (`backup_minutes`) y se envía lo acumulado. Se reemplazó el retroceso exponencial.
+- `delete_after_send` (apagado por defecto): tras confirmar el servidor, `purge_sent` borra las filas hasta el cursor confirmado. Compromiso: las gráficas locales dejan de mostrar lo ya enviado.
+- Los eventos se guardan como instante Unix UTC; la franja horaria (T-044) solo afecta la presentación.
+
+## 25. Retención máxima de 16 horas (T-047)
+- Constante única `RETENTION_HOURS = 16` (`cameraai/settings.py`): todos los datos locales se purgan a las 16 h, enviados o no. Sustituye a los plazos anteriores (24 h, 7 y 14 días) y a la excepción de 7 días de §24.
+- La frecuencia de envío va de 5 min a 16 h (un valor guardado mayor se recorta) para no perder datos entre envíos. Periodos de gráficas, mapa de calor y CSV: máximo 16 h.
+- Consecuencia: tras un corte de red de más de 16 h se pierde lo más antiguo.

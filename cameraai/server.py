@@ -23,6 +23,7 @@ from . import discovery as discovery_mod
 from . import gateway as gw_mod
 from .db import Database
 from .ingest import Sender, http_request
+from . import settings as st_mod
 from .netutil import mask_url
 from .paths import web_dir
 from .ai import zones as zonelib
@@ -91,6 +92,8 @@ class SettingsIn(BaseModel):
     clear_api_key: bool = False
     server_https: Optional[bool] = None
     send_keywords: Optional[bool] = None
+    timezone: Optional[str] = Field(default=None, max_length=80)
+    delete_after_send: Optional[bool] = None
 
 
 class KeywordsIn(BaseModel):
@@ -227,7 +230,8 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         user = db.session_user(request.cookies.get(COOKIE, ""))
         return {"setup_needed": db.user_count() == 0,
                 "user": {"username": user["username"], "role": user["role"]} if user else None,
-                "site_name": db.settings_get()["site_name"] if user else ""}
+                "site_name": db.settings_get()["site_name"] if user else "",
+                "timezone": db.settings_get()["timezone"] if user else ""}
 
     @app.post("/api/setup")
     def setup(c: Credentials, response: Response):
@@ -426,7 +430,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         except Exception as e:
             raise HTTPException(502, mask_url(f"No se pudo capturar: {e}"))
         db.log(user["username"], "captura", cam["id"], quality)
-        fname = f'camara{cam["id"]}_{time.strftime("%Y%m%d_%H%M%S")}.jpg'
+        fname = f'camara{cam["id"]}_{st_mod.fmt_ts(time.time(), db.settings_get()["timezone"], "%Y%m%d_%H%M%S")}.jpg'
         return Response(jpg, media_type="image/jpeg",
                         headers={"Content-Disposition": f'inline; filename="{fname}"'})
 
@@ -497,7 +501,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
 
     @app.get("/api/cameras/{cam_id}/keywords")
     def kw_state(minutes: int = 60, cam=Depends(camera_dep), user=Depends(user_dep)):
-        minutes = min(max(minutes, 1), 14 * 24 * 60)
+        minutes = min(max(minutes, 1), st_mod.RETENTION_MINUTES)
         return {**_kw_state(cam), "minutes": minutes, "counts": db.kw_counts(cam["id"], minutes),
                 "recent": db.kw_events_get(cam["id"], minutes, 20)}
 
@@ -535,21 +539,23 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         return _kw_state(db.get_camera(cam["id"]))
 
     @app.get("/api/cameras/{cam_id}/keywords/events.csv")
-    def kw_events_csv(minutes: int = 1440, cam=Depends(camera_dep), user=Depends(user_dep)):
-        rows = db.kw_events_get(cam["id"], min(max(minutes, 1), 14 * 24 * 60), 100000)
+    def kw_events_csv(minutes: int = 960, cam=Depends(camera_dep), user=Depends(user_dep)):
+        rows = db.kw_events_get(cam["id"], min(max(minutes, 1), st_mod.RETENTION_MINUTES), 100000)
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["fecha_hora_utc", "palabra", "categoria", "confianza"])
+        w.writerow(["fecha_hora_utc", "fecha_hora_local", "palabra", "categoria", "confianza"])
+        tzn = db.settings_get()["timezone"]
         safe = lambda t: ("'" + t) if t[:1] in ("=", "+", "-", "@") else t
         for r in reversed(rows):
-            w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["ts"])), safe(r["word"]), r["cat"], r["conf"]])
+            w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["ts"])), st_mod.fmt_ts(r["ts"], tzn),
+                        safe(r["word"]), r["cat"], r["conf"]])
         return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="palabras_detectadas.csv"'})
 
     @app.get("/api/cameras/{cam_id}/ai/demographics")
     def ai_demographics_history(minutes: int = 60, cam=Depends(camera_dep), user=Depends(user_dep)):
         """Conteos agregados por género y rango de edad (muestras cada ~10 s). Sin datos por persona."""
-        return db.ai_demo_history(cam["id"], min(max(minutes, 1), 1440))
+        return db.ai_demo_history(cam["id"], min(max(minutes, 1), st_mod.RETENTION_MINUTES))
 
     @app.get("/api/cameras/{cam_id}/zones")
     def zones_get(cam=Depends(camera_dep), user=Depends(user_dep)):
@@ -581,19 +587,20 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         """Historial de la zona con su desglose completo (promedios de ocupación por registro).
         Los periodos largos se unen en ≤300 puntos; `summary` resume todo el periodo."""
         z = _zone_of(cam["id"], zone_id)
-        minutes = min(max(minutes, 1), zonelib.HISTORY_KEEP_DAYS * 24 * 60)
+        minutes = min(max(minutes, 1), st_mod.RETENTION_MINUTES)
         rows = db.zone_history_get(cam["id"], zone_id, minutes)
         return {"zone": z, "minutes": minutes, "records": len(rows),
                 "summary": zonelib.merge_records([r["data"] for r in rows]),
                 "points": zonelib.downsample(rows)}
 
     @app.get("/api/cameras/{cam_id}/zones/{zone_id}/history.csv")
-    def zone_history_csv(zone_id: int, minutes: int = 1440, cam=Depends(camera_dep), user=Depends(user_dep)):
+    def zone_history_csv(zone_id: int, minutes: int = 960, cam=Depends(camera_dep), user=Depends(user_dep)):
         z = _zone_of(cam["id"], zone_id)
-        minutes = min(max(minutes, 1), zonelib.HISTORY_KEEP_DAYS * 24 * 60)
+        minutes = min(max(minutes, 1), st_mod.RETENTION_MINUTES)
         rows = db.zone_history_get(cam["id"], zone_id, minutes)
         cols = {f: sorted({k for r in rows for k in r["data"].get(f, {})}) for f in ("gender", "age", "cross")}
-        head = ["fecha_hora_utc", "zona", "intervalo_s", "muestras", "ventana_s", "promedio", "minimo", "maximo"]
+        tzn = db.settings_get()["timezone"]
+        head = ["fecha_hora_utc", "fecha_hora_local", "zona", "intervalo_s", "muestras", "ventana_s", "promedio", "minimo", "maximo"]
         head += [f"sexo_{k}" for k in cols["gender"]] + [f"edad_{k}" for k in cols["age"]] + [f"sexo_edad_{k}" for k in cols["cross"]]
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -601,7 +608,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         safe = lambda t: ("'" + t) if t[:1] in ("=", "+", "-", "@") else t          # anti inyección de fórmulas
         for r in rows:
             d = r["data"]
-            line = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["ts"])), safe(r["zone_name"]), r["interval"],
+            line = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["ts"])), st_mod.fmt_ts(r["ts"], tzn), safe(r["zone_name"]), r["interval"],
                     d.get("samples"), d.get("window"), d.get("avg"), d.get("min"), d.get("max")]
             line += [d.get("gender", {}).get(k, "") for k in cols["gender"]]
             line += [d.get("age", {}).get(k, "") for k in cols["age"]]
@@ -614,7 +621,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
     @app.get("/api/cameras/{cam_id}/heatmap")
     def heatmap(minutes: int = 60, cam=Depends(camera_dep), user=Depends(user_dep)):
         """Personas-segundo por celda de una cuadrícula cols x rows (lista plana). Sin imágenes."""
-        minutes = min(max(minutes, 1), 7 * 24 * 60)
+        minutes = min(max(minutes, 1), st_mod.RETENTION_MINUTES)
         cells = db.heat_get(cam["id"], minutes)
         return {"cols": zonelib.HEAT_COLS, "rows": zonelib.HEAT_ROWS, "minutes": minutes,
                 "max": max(cells), "total": round(sum(cells), 1), "cells": cells}
@@ -627,7 +634,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
 
     @app.get("/api/cameras/{cam_id}/ai/history")
     def ai_history(minutes: int = 60, cam=Depends(camera_dep), user=Depends(user_dep)):
-        return db.ai_history(cam["id"], min(max(minutes, 1), 1440))
+        return db.ai_history(cam["id"], min(max(minutes, 1), st_mod.RETENTION_MINUTES))
 
     # ------------------------------------------------------------ ajustes de la instalación
     def settings_public():
@@ -660,6 +667,10 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                 new["server_https"] = bool(t.server_https)
             if t.send_keywords is not None:
                 new["send_keywords"] = bool(t.send_keywords)
+            if t.delete_after_send is not None:
+                new["delete_after_send"] = bool(t.delete_after_send)
+            if t.timezone is not None:
+                new["timezone"] = st.clean_timezone(t.timezone)
             if t.api_key:
                 key = st.clean_api_key(t.api_key)
         except ValueError as e:
@@ -688,6 +699,12 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         elif after["backup_minutes"] != before["backup_minutes"]:
             sender.reschedule(after["backup_minutes"])
         return settings_public()
+
+    @app.get("/api/timezones")
+    def timezones(user=Depends(user_dep)):
+        from . import settings as st
+        sysmin = st.utc_offset_min("")
+        return {"system": {"name": st.system_timezone_label(), "offset_min": sysmin}, "zones": st.list_timezones()}
 
     # ------------------------------------------------------------ envío de eventos al servidor
     @app.get("/api/ingest/status")

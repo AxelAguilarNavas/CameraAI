@@ -51,7 +51,7 @@ Atomicidad, reutilización, seguridad y verificación con evidencia — ver
   en la base solo quedan conteos agregados por rango. Activarla en un cliente exige aviso,
   base legal y consentimiento según su país (T-005 sigue abierta). No hay reconocimiento facial.
   Por zona también puede activarse sexo/edad y guardar historial (T-038): se guardan solo promedios
-  de ocupación por categoría (sin datos por persona), 14 días; cada activación pide confirmar aviso/consentimiento.
+  de ocupación por categoría (sin datos por persona), 16 h; cada activación pide confirmar aviso/consentimiento.
 - **Palabras en el audio (T-039, POC)**: opt-in y apagado por defecto por cámara. El audio se procesa en memoria
   y se descarta; NO se guarda audio ni transcripción (la base solo guarda evento: hora, palabra de la lista,
   categoría). No identifica a quien habla. Activarlo exige aviso, base legal y consentimiento según el país

@@ -27,7 +27,6 @@ HEAT_BUCKET = 600                    # el mapa de calor se guarda en cubetas de 
 CAPS = {"count": 200, "zh": 200, "heat": 50, "kw": 50}    # eventos por fuente en cada solicitud (suman 500)
 MIN_GAP = 0.6                        # s entre solicitudes seguidas (límite: 120 por minuto)
 MAX_BATCHES_PER_RUN = 200
-BACKOFF = (2, 4, 8, 16, 32, 64, 128, 256, 300)           # s, retroceso exponencial hasta 5 min
 SERVER_ERR = "error interno al guardar"                  # único rechazo que sí conviene reintentar
 GENDER_KEYS = {"gender", "age", "cross"}
 
@@ -207,6 +206,21 @@ def advance(cursors: dict, done: dict):
             cursors[src] = cur
 
 
+def purge_sent(db, done: dict):
+    """Borra del equipo lo que el servidor ya confirmó (done = cursores confirmados por fuente). Solo filas hasta
+    ese cursor: lo nuevo o lo pendiente no se toca. Se activa con «Eliminar del equipo lo ya enviado»."""
+    with db._conn() as c:
+        for (src, key), cur in done.items():
+            if src == "count":
+                c.execute("DELETE FROM ai_history WHERE camera_id=? AND ts<=?", (int(key), cur))
+            elif src == "heat":
+                c.execute("DELETE FROM ai_heat WHERE camera_id=? AND bucket<=?", (int(key), cur))
+            elif src == "zh":
+                c.execute("DELETE FROM zone_history WHERE ts<? OR (ts=? AND id<=?)", (cur[0], cur[0], cur[1]))
+            elif src == "kw":
+                c.execute("DELETE FROM kw_events WHERE ts<? OR (ts=? AND id<=?)", (cur[0], cur[0], cur[1]))
+
+
 # ---------------------------------------------------------------- emisor
 class Sender:
     """Envía en segundo plano cada `backup_minutes`, a demanda ("Enviar ahora") y con reintento exponencial."""
@@ -281,9 +295,10 @@ class Sender:
                 self.next_at = self.clock() + cfg["backup_minutes"] * 60
                 self._save_status(state="ok", last_success=self.clock(), last_error="")
             else:
-                delay = BACKOFF[min(self.fails, len(BACKOFF) - 1)]
+                # Sin conexión o error del servidor: no se insiste. Los eventos se acumulan en el equipo y se envían
+                # todos juntos en la siguiente actualización programada.
                 self.fails += 1
-                self.next_at = self.clock() + delay
+                self.next_at = self.clock() + cfg["backup_minutes"] * 60
                 self._save_status(state="error", last_error=err[:300])
         finally:
             self.running = False
@@ -348,6 +363,8 @@ class Sender:
                     done[src] = it["cur"]
             advance(cursors, done)
             self.db.ingest_state_set("cursors", cursors)
+            if cfg["delete_after_send"]:
+                purge_sent(self.db, done)
             self._save_status(**tot, last_rejected=rejected)
             if blocked:
                 return False, "El servidor no pudo guardar algunos eventos; se reintentarán."

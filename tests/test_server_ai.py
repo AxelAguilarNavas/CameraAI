@@ -543,7 +543,7 @@ def test_api_historial_de_zona_y_csv(ctx):
     r = c.get(f"/api/cameras/{cid}/zones/{zid}/history.csv?minutes=60")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     lineas = r.text.strip().splitlines()
-    assert lineas[0].startswith("fecha_hora_utc,zona,intervalo_s,muestras") and "sexo_F" in lineas[0] and "sexo_edad_F|21-40" in lineas[0]
+    assert lineas[0].startswith("fecha_hora_utc,fecha_hora_local,zona,intervalo_s,muestras") and "sexo_F" in lineas[0] and "sexo_edad_F|21-40" in lineas[0]
     assert len(lineas) == 3 and "'=Caja" in lineas[1] and "=Caja" not in lineas[1].replace("'=Caja", "")   # anti inyección de fórmulas
     assert c.get(f"/api/cameras/{cid}/zones/9999/history").status_code == 404
     assert c.get(f"/api/cameras/{cid}/zones/{zid}/history.csv").status_code == 200
@@ -623,7 +623,7 @@ def test_api_palabras_flujo_y_privacidad(ctx, monkeypatch):
     st = c.get(f"/api/cameras/{cid}/keywords").json()
     assert {x["word"]: x["n"] for x in st["counts"]} == {"robo": 1, "=x": 1} and st["recent"][0]["word"] in ("robo", "=x")
     csvt = c.get(f"/api/cameras/{cid}/keywords/events.csv").text
-    assert "fecha_hora_utc,palabra" in csvt and "'=x" in csvt
+    assert "fecha_hora_utc,fecha_hora_local,palabra" in csvt and "'=x" in csvt
     with db._conn() as conn:                                              # la base no guarda texto ni audio: solo estas columnas
         assert [r[1] for r in conn.execute("PRAGMA table_info(kw_events)")] == ["id", "camera_id", "ts", "word", "cat", "conf"]
         assert {r["action"] for r in conn.execute("SELECT action FROM audit")} >= {"palabras_on", "palabras_config"}
@@ -688,7 +688,7 @@ def test_ajustes_requieren_sesion_y_tienen_valores_por_defecto(ctx):
     assert c.put("/api/settings", json={"site_name": "x"}).status_code == 401
     login(c)
     assert c.get("/api/settings").json() == {"site_name": "", "server_host": "", "backup_minutes": 60, "server_https": True,
-                                             "send_keywords": False, "api_key_set": False}
+                                             "send_keywords": False, "api_key_set": False, "timezone": "", "delete_after_send": False}
 
 
 def test_ajustes_guardan_normalizan_y_auditan(ctx):
@@ -725,7 +725,7 @@ def test_ajustes_aceptan_ip_y_nombres(ctx, host, esperado):
     assert c.put("/api/settings", json={"server_host": host}).json()["server_host"] == esperado
 
 
-@pytest.mark.parametrize("campo,valor", [("backup_minutes", 4), ("backup_minutes", 1441), ("backup_minutes", "abc"), ("site_name", "x" * 61)])
+@pytest.mark.parametrize("campo,valor", [("backup_minutes", 4), ("backup_minutes", 961), ("backup_minutes", "abc"), ("site_name", "x" * 61)])
 def test_ajustes_rechazan_valores_fuera_de_rango(ctx, campo, valor):
     c, db, gw = ctx
     login(c)

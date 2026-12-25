@@ -68,6 +68,11 @@ class Gateway:
     def start(self):
         if self.external:
             return self.wait_ready()
+        try:                                   # ya hay un go2rtc de CameraAI respondiendo (p. ej. quedó de un cierre brusco): se reutiliza
+            if self.client.get(f"{API}/api", timeout=1).status_code == 200:
+                return True
+        except httpx.HTTPError:
+            pass
         binary = go2rtc_binary()
         if not binary or not binary.exists():
             raise RuntimeError("No se encontró go2rtc. Ejecute tools/fetch_go2rtc.py o defina CAMERAAI_GO2RTC")

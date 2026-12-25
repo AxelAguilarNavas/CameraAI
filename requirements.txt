@@ -8,3 +8,4 @@ onnxruntime>=1.17
 ifaddr>=0.2
 pytest>=8
 vosk>=0.3.44
+tzdata>=2024.1

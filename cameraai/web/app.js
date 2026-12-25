@@ -36,8 +36,8 @@ const ZONE_PALETTE = ['#38bdf8', '#34d399', '#fbbf24', '#a78bfa', '#f472b6', '#f
 const ZONE_COLOR_NAMES = ['Celeste', 'Verde', 'Ámbar', 'Violeta', 'Rosa', 'Naranja', 'Turquesa', 'Rojo'];
 const zcol = z => z.color || ZONE_COLOR[z.kind];
 const ZONE_TXT = { count: 'Contar', ignore: 'Ignorar' };
-const HEAT_PERIODS = [[15, '15 min'], [60, '1 hora'], [1440, '24 horas'], [10080, '7 días']];
-const HZ_PERIODS = [[60, '1 hora'], [1440, '24 horas'], [10080, '7 días'], [20160, '14 días']];
+const HEAT_PERIODS = [[15, '15 min'], [60, '1 hora'], [960, '16 horas']];       // el equipo conserva como máximo 16 h
+const HZ_PERIODS = [[60, '1 hora'], [240, '4 horas'], [960, '16 horas']];
 const CONSENT_TXT = 'Estimación APROXIMADA de edad y sexo (no identifica a nadie y no guarda imágenes).\n\nPuede estar regulada según el país. ¿El establecimiento cuenta con aviso visible y base legal/consentimiento para usarla?';
 function fmtInterval(s) {
   if (s < 60) return `${s} s`;
@@ -571,9 +571,9 @@ class Cell {
     if (!k.counts.length) kids.push(h('div', { class: 'note' }, 'Sin detecciones en la última hora.'));
     else {
       kids.push(...k.counts.map(c => row(c.cat === 'mal_sonante' ? `«${c.word}» (mal sonante)` : `«${c.word}»`, String(c.n))));
-      kids.push(h('div', { class: 'sub' }, 'Últimas: ' + k.recent.slice(0, 5).map(e => `${new Date(e.ts * 1000).toLocaleTimeString()} ${e.word}`).join(' · ')));
+      kids.push(h('div', { class: 'sub' }, 'Últimas: ' + k.recent.slice(0, 5).map(e => `${fmtClock(e.ts)} ${e.word}`).join(' · ')));
     }
-    kids.push(h('a', { class: 'link', href: `/api/cameras/${this.cam.id}/keywords/events.csv?minutes=1440`, download: '' }, ...withIcon('download', 'Exportar detecciones (CSV)')));
+    kids.push(h('a', { class: 'link', href: `/api/cameras/${this.cam.id}/keywords/events.csv?minutes=960`, download: '' }, ...withIcon('download', 'Exportar detecciones (CSV)')));
   }
 
   // ---- historial por zona (datos guardados con su desglose)
@@ -1026,13 +1026,18 @@ async function discoverView() {
   } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); }
 }
 
-const BACKUP_STEPS = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];   // minutos entre envíos al servidor
+const BACKUP_STEPS = [5, 10, 15, 30, 60, 120, 180, 360, 720, 960];   // minutos entre envíos al servidor
 function fmtMinutes(m) {
   if (m < 60) return `${m} min`;
   const hh = Math.floor(m / 60), r = m % 60;
   return r ? `${hh} h ${r} min` : `${hh} h`;
 }
 
+// Hora (HH:MM:SS) en la franja configurada; vacío = la del navegador/equipo.
+function fmtClock(ts) {
+  try { return new Date(ts * 1000).toLocaleTimeString([], { timeZone: state.timezone || undefined }); }
+  catch (_) { return new Date(ts * 1000).toLocaleTimeString(); }
+}
 function ago(ts) {
   if (!ts) return '—';
   const d = Math.max(0, Date.now() / 1000 - ts);
@@ -1080,6 +1085,24 @@ async function settingsView() {
   const bg = modal('Configuración', body);
   let cur;
   try { cur = await api('/api/settings'); } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+  const tzData = await api('/api/timezones').catch(() => ({ system: { name: '', offset_min: 0 }, zones: [] }));
+  const tzLabel = m => `UTC${m < 0 ? '−' : '+'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
+  const tz = h('select', { 'aria-label': 'Franja horaria de la aplicación' },
+    h('option', { value: '' }, `Automática (la del equipo: ${tzData.system.name || 'sistema'}, ${tzLabel(tzData.system.offset_min)})`));
+  const groups = {};
+  for (const z of tzData.zones) (groups[z.name.includes('/') ? z.name.split('/')[0] : 'Otras'] ||= []).push(z);
+  for (const g of Object.keys(groups).sort()) {
+    tz.append(h('optgroup', { label: g }, ...groups[g].map(z => h('option', { value: z.name }, `${z.name.includes('/') ? z.name.slice(z.name.indexOf('/') + 1) : z.name} (${tzLabel(z.offset_min)})`))));
+  }
+  tz.value = cur.timezone || '';
+  if (tz.value !== (cur.timezone || '')) tz.append(h('option', { value: cur.timezone }, cur.timezone)), tz.value = cur.timezone;   // zona guardada que ya no está en la lista
+  const tzNow = h('span', { class: 'muted' });
+  const paintTz = () => {
+    try { tzNow.textContent = 'Hora actual en esa franja: ' + new Date().toLocaleString('es', { timeZone: tz.value || undefined, dateStyle: 'medium', timeStyle: 'medium' }); }
+    catch (_) { tzNow.textContent = ''; }
+  };
+  tz.addEventListener('change', paintTz); paintTz();
+  const tzTimer = setInterval(() => { if (!document.body.contains(bg)) clearInterval(tzTimer); else paintTz(); }, 1000);
   const name = h('input', { maxlength: 60, placeholder: 'Ej.: Farmacia Centro', value: cur.site_name || '', autocomplete: 'off' });
   const host = h('input', { maxlength: 300, placeholder: '192.168.1.50 o eventos.ejemplo.com:8443', value: cur.server_host || '', autocomplete: 'off', spellcheck: 'false' });
   const key = h('input', { type: 'password', maxlength: 400, autocomplete: 'new-password', spellcheck: 'false',
@@ -1093,6 +1116,8 @@ async function settingsView() {
     v => (v || confirm('Sin HTTPS la API Key y los datos viajan sin cifrar.\n\nÚselo solo en una red local de confianza. ¿Continuar?')));
   const kw = toggle(cur.send_keywords, 'Enviar eventos de palabras detectadas', 'Envía al servidor solo la palabra, su categoría y la hora (nunca audio ni frases). Solo desde que se activa.',
     v => (!v || confirm('Las palabras detectadas en el audio son un dato SENSIBLE.\n\nActívelo solo si el cliente lo autorizó y avisó a sus visitantes según la normativa local. Solo se envía la palabra, su categoría y la hora; nunca el audio. ¿Confirma que cuenta con esa autorización?')));
+  const del = toggle(cur.delete_after_send, 'Eliminar del equipo lo ya enviado', 'Cuando el servidor confirma la recepción, esos datos se borran de este equipo. Las gráficas locales (historial por zona, mapa de calor, conteos) solo mostrarán lo que aún no se ha enviado.',
+    v => (!v || confirm('Al activar esto, los datos que el servidor confirme se ELIMINARÁN de este equipo.\n\nLas gráficas de historial, el mapa de calor y los conteos de la aplicación solo mostrarán lo pendiente de envío. Los datos ya borrados no se pueden recuperar aquí.\n\n¿Desea activarlo?')));
   let idx = BACKUP_STEPS.reduce((best, v, i) => Math.abs(v - cur.backup_minutes) < Math.abs(BACKUP_STEPS[best] - cur.backup_minutes) ? i : best, 0);
   const lab = h('span', { class: 'ival' }, `cada ${fmtMinutes(BACKUP_STEPS[idx])}`);
   const rng = h('input', { type: 'range', min: 0, max: BACKUP_STEPS.length - 1, step: 1, value: idx, 'aria-label': 'Frecuencia de envío al servidor' });
@@ -1110,13 +1135,13 @@ async function settingsView() {
   const timer = setInterval(() => { if (!document.body.contains(bg)) clearInterval(timer); else paint(); }, 3000);
 
   async function persist() {            // guarda y devuelve los valores vigentes; la API Key solo viaja si se escribió o se quitó
-    const bodyJson = { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx], server_https: https.cb.checked, send_keywords: kw.cb.checked };
+    const bodyJson = { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx], server_https: https.cb.checked, send_keywords: kw.cb.checked, delete_after_send: del.cb.checked, timezone: tz.value };
     if (key.value.trim()) bodyJson.api_key = key.value.trim(); else if (clearKey) bodyJson.clear_api_key = true;
     const r = await api('/api/settings', { method: 'PUT', body: bodyJson });
     name.value = r.site_name; host.value = r.server_host; https.set(r.server_https); key.value = ''; clearKey = false; keyIsSet = r.api_key_set;
     key.placeholder = r.api_key_set ? '•••••••• (configurada; déjela vacía para conservarla)' : 'Pegue aquí la API Key que genera el portal del servidor';
     keyBtn.hidden = !r.api_key_set;
-    state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;
+    state.siteName = r.site_name; state.timezone = r.timezone; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;
     return r;
   }
   const guard = fn => async () => {
@@ -1144,14 +1169,17 @@ async function settingsView() {
 
   body.replaceChildren(
     h('label', {}, 'Nombre del local'), name,
+    h('label', {}, 'Franja horaria de la aplicación'), tz, tzNow,
+    h('div', { class: 'muted' }, 'Define cómo se muestran las horas y las descargas CSV. Los datos se guardan y se envían al servidor en UTC.'),
     h('div', { class: 'set-sep' }),
     h('h3', {}, 'Envío de datos al servidor'),
     h('div', { class: 'muted' }, 'Se envían solo resúmenes (conteos, historial por zona, mapa de calor y, si lo autoriza, palabras detectadas); nunca imágenes ni audio. Déjelo vacío para no enviar nada.'),
     h('label', {}, 'Servidor de eventos (IP o nombre, con puerto opcional)'), h('div', { class: 'row-ed' }, host, https.node),
     h('label', {}, 'API Key'), h('div', { class: 'row-ed' }, key, keyBtn), keyNote,
-    h('label', {}, 'Frecuencia de envío al servidor'),
+    h('label', {}, 'Frecuencia de envío al servidor (si falla, se reintenta hasta la siguiente actualización)'),
     h('div', { class: 'row-ed' }, rng, lab),
     h('div', { class: 'row-ed' }, kw.node),
+    h('div', { class: 'row-ed' }, del.node),
     h('div', { class: 'set-sep' }),
     stBox,
     h('div', { class: 'row-ed' }, btnTest, btnNow),
@@ -1181,14 +1209,14 @@ function mainView() {
       h('span', { class: 'muted hint' }, 'En rejilla se usa el stream secundario; al ampliar, el principal.')), h('div', { class: 'grid', id: 'grid' }))));
   buildGrid();
   loadCameras().then(buildGrid);
-  api('/api/settings').then(r => { state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name; }).catch(() => {});
+  api('/api/settings').then(r => { state.siteName = r.site_name; state.timezone = r.timezone; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name; }).catch(() => {});
 }
 
 function render() { if (!state.user) { authView(); } else { mainView(); } }
 
 async function boot() {
   const s = await api('/api/state');
-  state.user = s.user; state.setup = s.setup_needed; state.siteName = s.site_name || '';
+  state.user = s.user; state.setup = s.setup_needed; state.siteName = s.site_name || ''; state.timezone = s.timezone || '';
   render();
 }
 boot();
