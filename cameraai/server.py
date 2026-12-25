@@ -52,6 +52,21 @@ class CameraIn(BaseModel):
     force: bool = False
 
 
+class CameraEdit(BaseModel):
+    """Edición parcial: lo no enviado se conserva. Usuario/clave vacíos = conservar los guardados."""
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    ip: Optional[str] = Field(default=None, max_length=45)
+    brand: Optional[str] = None
+    kind: Optional[str] = None
+    http_port: Optional[int] = None
+    rtsp_port: Optional[int] = None
+    onvif_port: Optional[int] = None
+    username: Optional[str] = Field(default=None, max_length=128)
+    password: Optional[str] = Field(default=None, max_length=256)
+    rtsp_url: str = Field(default="", max_length=300)
+    force: bool = False
+
+
 class Offer(BaseModel):
     sdp: str = Field(max_length=30000)
 
@@ -266,6 +281,59 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
             except Exception as e:
                 db.update_camera(cam_id, notes=mask_url(f"gateway: {e}"))
         return db.get_camera(cam_id)
+
+    @app.put("/api/cameras/{cam_id}")
+    def edit_camera(c: CameraEdit, cam=Depends(camera_dep), user=Depends(user_dep)):
+        changed = []
+        name = c.name.strip() if c.name is not None else None
+        if name is not None and not name:
+            raise HTTPException(422, "El nombre no puede estar vacío")
+        if name is not None and name != cam["name"]:
+            changed.append("nombre")
+        conn = {k: getattr(c, k) for k in ("ip", "brand", "kind", "http_port", "rtsp_port", "onvif_port")}
+        conn_changed = [k for k, v in conn.items() if v is not None and v != cam[k]]
+        if c.username or c.password:
+            conn_changed.append("credenciales")
+        if c.rtsp_url:
+            conn_changed.append("rtsp_url")
+        cols, creds = {}, {}
+        if conn_changed:                       # cambió algo de conexión: se vuelve a probar la cámara
+            old_u, old_p = db.camera_credentials(cam["id"])
+            u = c.username if c.username else old_u
+            p = c.password if c.password else old_p
+            m = {k: (v if v is not None else cam[k]) for k, v in conn.items()}
+            try:
+                info = describe_camera(m["ip"], m["brand"], m["kind"], m["http_port"], m["rtsp_port"], m["onvif_port"],
+                                       u, p, c.rtsp_url)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            cols = info["columns"]
+            if cols["verdict"] == "ROJO" and not c.force:
+                raise HTTPException(422, f"La cámara no responde ({cols['notes']}). Use «forzar» para guardarla igual.")
+            for other in db.list_cameras():
+                if other["id"] != cam["id"] and (other["ip"], other["rtsp_port"], other["main_path"]) == (
+                        cols["ip"], cols["rtsp_port"], cols["main_path"]):
+                    raise HTTPException(409, "Otra cámara ya usa esa dirección")
+            if c.username:
+                creds["user_enc"] = db.box.encrypt(c.username)
+            if c.password:
+                creds["pass_enc"] = db.box.encrypt(c.password)
+            changed += conn_changed
+        fields = {**cols, **creds}
+        if name is not None:
+            fields["name"] = name
+        if fields:
+            db.update_camera(cam["id"], **fields)
+        if conn_changed:                       # los streams del gateway se rehacen con la nueva fuente
+            drop_streams(cam["id"])
+            if cols["verdict"] != "ROJO":
+                try:
+                    ensure_streams(cam["id"])
+                except Exception as e:
+                    db.update_camera(cam["id"], notes=mask_url(f"gateway: {e}"))
+        if changed:
+            db.log(user["username"], "camara_editada", cam["id"], ", ".join(changed))
+        return db.get_camera(cam["id"])
 
     @app.delete("/api/cameras/{cam_id}")
     def delete_camera(cam=Depends(camera_dep), user=Depends(user_dep)):

@@ -728,3 +728,85 @@ def test_ajustes_rechazan_valores_fuera_de_rango(ctx, campo, valor):
     c, db, gw = ctx
     login(c)
     assert c.put("/api/settings", json={campo: valor}).status_code == 422
+
+
+def _editar_ctx(ctx, monkeypatch, verdict="VERDE"):
+    """Cámara agregada; devuelve (cliente, db, gw, id, llamadas a describe_camera)."""
+    c, db, gw = ctx
+    login(c)
+    cid = add(c).json()["id"]
+    llamadas = []
+    base = server.describe_camera
+
+    def espia(*a, **k):
+        llamadas.append(a)
+        r = base(*a, **k)
+        r["columns"]["verdict"] = verdict
+        return r
+    monkeypatch.setattr(server, "describe_camera", espia)
+    return c, db, gw, cid, llamadas
+
+
+def test_editar_nombre_no_vuelve_a_probar_la_camara(ctx, monkeypatch):
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch)
+    r = c.put(f"/api/cameras/{cid}", json={"name": "  Caja 2 "})
+    assert r.status_code == 200 and r.json()["name"] == "Caja 2" and llamadas == []
+    assert db.camera_credentials(cid) == ("ro", CAM_SECRET)
+    with db._conn() as con:
+        assert "camara_editada" in [x["action"] for x in con.execute("SELECT action FROM audit")]
+
+
+def test_editar_conexion_reprueba_conserva_credenciales_y_rehace_streams(ctx, monkeypatch):
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch)
+    gw.streams.clear()
+    r = c.put(f"/api/cameras/{cid}", json={"ip": "192.168.1.77"})
+    assert r.status_code == 200
+    cam = r.json()
+    assert cam["ip"] == "192.168.1.77"
+    assert len(llamadas) == 1 and llamadas[0][6:8] == ("ro", CAM_SECRET)          # usó las credenciales guardadas
+    assert db.camera_credentials(cid) == ("ro", CAM_SECRET)
+    assert len(gw.streams) == 2 and all("192.168.1.77" in v for v in gw.streams.values())   # streams rehechos
+    assert "user_enc" not in cam and "pass_enc" not in cam and CAM_SECRET not in json.dumps(cam)
+
+
+def test_editar_credenciales_nuevas_se_guardan_cifradas(ctx, monkeypatch):
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch)
+    nueva = "otra-clave-de-prueba-9"
+    assert c.put(f"/api/cameras/{cid}", json={"username": "lector", "password": nueva}).status_code == 200
+    assert db.camera_credentials(cid) == ("lector", nueva)
+    with db._conn() as con:
+        fila = con.execute("SELECT user_enc,pass_enc FROM cameras WHERE id=?", (cid,)).fetchone()
+    assert nueva not in fila["pass_enc"] and "lector" not in fila["user_enc"]
+    assert c.put(f"/api/cameras/{cid}", json={"username": "", "password": ""}).status_code == 200   # vacío: conserva
+    assert db.camera_credentials(cid) == ("lector", nueva)
+
+
+def test_editar_rechaza_ip_duplicada_ip_publica_y_datos_invalidos(ctx, monkeypatch):
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch)
+    otra = add(c, "192.168.1.20").json()["id"]
+    assert c.put(f"/api/cameras/{otra}", json={"ip": db.get_camera(cid)["ip"]}).status_code == 409
+    assert c.put(f"/api/cameras/{cid}", json={"name": "   "}).status_code == 422
+    assert c.put("/api/cameras/9999", json={"name": "x"}).status_code == 404
+    assert db.get_camera(cid)["ip"] == "192.168.1.50" and db.get_camera(otra)["ip"] == "192.168.1.20"
+
+
+def test_editar_valida_la_ip_con_la_funcion_real(ctx, monkeypatch):
+    from cameraai import service
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch)
+    monkeypatch.setattr(server, "describe_camera", service.describe_camera)       # la validación ocurre antes de tocar la red
+    for ip in ("8.8.8.8", "cam.ejemplo.com", "169.254.1.1"):
+        assert c.put(f"/api/cameras/{cid}", json={"ip": ip}).status_code == 422
+    assert db.get_camera(cid)["ip"] == "192.168.1.50"
+
+
+def test_editar_camara_roja_requiere_forzar(ctx, monkeypatch):
+    c, db, gw, cid, llamadas = _editar_ctx(ctx, monkeypatch, verdict="ROJO")
+    assert c.put(f"/api/cameras/{cid}", json={"ip": "192.168.1.88"}).status_code == 422
+    assert db.get_camera(cid)["ip"] == "192.168.1.50"
+    assert c.put(f"/api/cameras/{cid}", json={"ip": "192.168.1.88", "force": True}).status_code == 200
+    assert db.get_camera(cid)["ip"] == "192.168.1.88"
+
+
+def test_editar_requiere_sesion(ctx):
+    c, db, gw = ctx
+    assert c.put("/api/cameras/1", json={"name": "x"}).status_code == 401

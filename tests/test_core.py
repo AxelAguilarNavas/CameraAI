@@ -177,7 +177,7 @@ def test_abre_el_navegador_cuando_el_servidor_responde():
     from cameraai.__main__ import open_browser_when_ready
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
+    srv.listen(16)                                         # nadie hace accept(): hace falta margen para varias conexiones
     port = srv.getsockname()[1]
     abiertas = []
     try:

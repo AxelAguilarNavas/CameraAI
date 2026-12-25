@@ -199,3 +199,5 @@ header .site:empty{display:none}
 .zone-editor .chip{display:inline-flex;align-items:center;gap:4px;border-width:2px}
 .zone-editor .chip.add{padding:2px 7px;border:1px dashed #4a5563;color:var(--mut)}
 .zone-editor .chip.add:hover,.zone-editor .chip.add.sel{border-style:solid;border-color:var(--txt);color:var(--txt)}
+.modal .set-sep{height:1px;background:var(--line);margin:16px 0 12px}
+.modal .kv{display:flex;align-items:center;justify-content:space-between;gap:12px}

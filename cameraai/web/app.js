@@ -72,6 +72,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   refresh: '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/>',
   up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
   left: '<path d="M15 6l-6 6 6 6"/>', right: '<path d="M9 6l6 6-6 6"/>',
@@ -952,6 +953,7 @@ function pickerView(index) {
       h('div', { class: 'info', onclick: () => { bg.remove(); showCamera(cam); } },
         h('div', { class: 'name' }, h('span', { class: `dot ${cam.verdict}`, title: cam.verdict || '' }), cam.name),
         h('div', { class: 'sub' }, `${cam.ip}${cam.model ? ' · ' + cam.model : ''}`)),
+      h('button', { title: 'Editar', 'aria-label': 'Editar', onclick: () => { bg.remove(); addForm({}, cam); } }, icon('edit', 15)),
       h('button', { title: 'Volver a probar', 'aria-label': 'Volver a probar', onclick: async () => { try { await api(`/api/cameras/${cam.id}/test`, { method: 'POST' }); await loadCameras(); draw(); } catch (e) { alert(e.message); } } }, icon('refresh', 15)),
       h('button', { class: 'danger', title: 'Eliminar', 'aria-label': 'Eliminar', onclick: async () => {
         if (!confirm(`¿Eliminar la cámara «${cam.name}»?`)) return;
@@ -965,7 +967,8 @@ function pickerView(index) {
   loadCameras().then(draw).catch(() => {});
 }
 
-function addForm(prefill = {}) {
+function addForm(prefill = {}, editCam = null) {
+  if (editCam) prefill = { name: editCam.name, ip: editCam.ip, brand: editCam.brand, kind: editCam.kind, http_port: editCam.http_port, rtsp_port: editCam.rtsp_port, onvif_port: editCam.onvif_port };
   const f = {}; const field = (k, label, attrs = {}) => { f[k] = h('input', attrs); if (prefill[k] != null) f[k].value = prefill[k]; return [h('label', {}, label), f[k]]; };
   const brand = h('select', {}, h('option', { value: 'hikvision' }, 'Hikvision'), h('option', { value: 'generica' }, 'Otra marca (RTSP/ONVIF)'));
   brand.value = prefill.brand || 'hikvision';
@@ -973,23 +976,31 @@ function addForm(prefill = {}) {
   const force = h('input', { type: 'checkbox' });
   const err = h('div', { class: 'err' });
   const save = h('button', { class: 'primary' }, 'Probar y guardar');
-  const bg = modal('Agregar cámara',
-    h('button', { class: 'search', onclick: () => { bg.remove(); discoverView(); } }, ...withIcon('search', 'Buscar cámaras en la red')),
-    h('div', { class: 'muted' }, 'Use un usuario de solo lectura. La clave se guarda cifrada y nunca se muestra de nuevo.'),
+  const bg = modal(editCam ? 'Editar cámara' : 'Agregar cámara',
+    ...(editCam ? [] : [h('button', { class: 'search', onclick: () => { bg.remove(); discoverView(); } }, ...withIcon('search', 'Buscar cámaras en la red'))]),
+    h('div', { class: 'muted' }, editCam ? 'Deje usuario y clave vacíos para conservar los actuales. Si cambia algo de la conexión, la cámara se vuelve a probar.' : 'Use un usuario de solo lectura. La clave se guarda cifrada y nunca se muestra de nuevo.'),
     h('div', { class: 'row' }, h('div', {}, ...field('name', 'Nombre', { maxlength: 80 })), h('div', {}, ...field('ip', 'Dirección IP', { placeholder: '192.168.1.64' }))),
     h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Marca'), brand), h('div', {}, h('label', {}, 'Tipo'), kind)),
     h('div', { class: 'row3' }, h('div', {}, ...field('http_port', 'Puerto HTTP', { type: 'number', placeholder: '80' })), h('div', {}, ...field('rtsp_port', 'Puerto RTSP', { type: 'number', placeholder: '554' })), h('div', {}, ...field('onvif_port', 'Puerto ONVIF', { type: 'number', placeholder: 'igual al HTTP' }))),
-    h('div', { class: 'row' }, h('div', {}, ...field('username', 'Usuario', { autocomplete: 'off' })), h('div', {}, ...field('password', 'Clave', { type: 'password', autocomplete: 'new-password' }))),
+    h('div', { class: 'row' }, h('div', {}, ...field('username', 'Usuario', { autocomplete: 'off', placeholder: editCam ? '(sin cambios)' : '' })), h('div', {}, ...field('password', 'Clave', { type: 'password', autocomplete: 'new-password', placeholder: editCam ? '(sin cambios)' : '' }))),
     ...field('rtsp_url', 'URL RTSP (opcional, solo si ONVIF no la entrega). Ej.: rtsp://{user}:{pass}@{ip}:{port}/stream1', {}),
     h('label', { class: 'check' }, force, 'Guardar aunque no responda'), err, save);
   save.addEventListener('click', async () => {
     err.textContent = ''; save.disabled = true; save.textContent = 'Probando…';
     const num = v => (v === '' ? null : Number(v));
     try {
-      const cam = await api('/api/cameras', { method: 'POST', body: {
-        name: f.name.value, ip: f.ip.value, brand: brand.value, kind: kind.value, http_port: num(f.http_port.value),
+      const body = { name: f.name.value, ip: f.ip.value, brand: brand.value, kind: kind.value, http_port: num(f.http_port.value),
         rtsp_port: num(f.rtsp_port.value), onvif_port: num(f.onvif_port.value), username: f.username.value,
-        password: f.password.value, rtsp_url: f.rtsp_url.value, force: force.checked } });
+        password: f.password.value, rtsp_url: f.rtsp_url.value, force: force.checked };
+      if (editCam) {
+        await api(`/api/cameras/${editCam.id}`, { method: 'PUT', body });
+        bg.remove(); await loadCameras();
+        const upd = state.cameras.find(c => c.id === editCam.id);
+        state.cells.forEach(c => { if (c.cam && c.cam.id === editCam.id) c.setCamera(upd); });   // reinicia la reproducción con los datos nuevos
+        pickerView(state.pickIndex);
+        return;
+      }
+      const cam = await api('/api/cameras', { method: 'POST', body });
       bg.remove(); await loadCameras(); showCamera(state.cameras.find(c => c.id === cam.id));
     } catch (e) { err.textContent = e.message; }
     save.disabled = false; save.textContent = 'Probar y guardar';
@@ -1042,7 +1053,11 @@ async function settingsView() {
     h('label', {}, 'Frecuencia de envío al servidor'),
     h('div', { class: 'row-ed' }, rng, lab),
     h('div', { class: 'muted' }, 'Aviso: el envío al servidor aún no está activo. Por ahora esta configuración solo se guarda; los datos siguen únicamente en este equipo.'),
-    err, ok, save);
+    err, ok, save,
+    h('div', { class: 'set-sep' }),
+    h('div', { class: 'kv' }, h('div', {}, h('div', {}, 'Diagnóstico del equipo'),
+      h('div', { class: 'muted' }, 'Revisa el sistema, la IA, ffmpeg, go2rtc, la red y los puertos libres.')),
+      h('button', { onclick: doctorView }, 'Ver diagnóstico')));
   save.addEventListener('click', async () => {
     err.textContent = ''; ok.textContent = ''; save.disabled = true;
     try {
@@ -1067,7 +1082,7 @@ function mainView() {
   layoutSel.value = state.layout;
   $app.replaceChildren(h('div', { class: 'shell' },
     h('header', {}, h('span', { class: 'brand' }, 'CameraAI · Servitecsa'), h('span', { class: 'site muted' }, state.siteName || ''), h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, state.user.username), h('button', { onclick: settingsView }, 'Configuración'), h('button', { onclick: doctorView }, 'Diagnóstico'),
+      h('span', { class: 'muted' }, state.user.username), h('button', { onclick: settingsView }, 'Configuración'),
       h('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }); state.user = null; state.cells.forEach(c => c.stop()); render(); } }, 'Salir')),
     h('main', {}, h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, 'Vista:'), layoutSel,
       h('span', { class: 'muted hint' }, 'En rejilla se usa el stream secundario; al ampliar, el principal.')), h('div', { class: 'grid', id: 'grid' }))));
