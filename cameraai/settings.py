@@ -24,6 +24,18 @@ def clean_site_name(v: str) -> str:
     return v
 
 
+def split_server_url(v: str):
+    """Si pegaron una URL completa (http://host:3000/v1/ingest) devuelve (host:puerto, usa_https); si no, (v, None).
+    Descarta ruta, consulta y barra final; rechaza usuario@ (credenciales en la URL)."""
+    v = str(v).strip()
+    m = re.fullmatch(r"(?i)(https?)://([^/?#]*)(?:[/?#].*)?", v)
+    if not m:
+        return v, None
+    if "@" in m.group(2):
+        raise ValueError("Servidor no válido: no incluya usuario ni clave en la dirección.")
+    return m.group(2), m.group(1).lower() == "https"
+
+
 def clean_server_host(v: str) -> str:
     """Acepta IP (v4/v6) o nombre de host, con puerto opcional (host:puerto, [v6]:puerto). Vacío = sin servidor.
     Rechaza esquemas (http://), rutas, usuarios y espacios: solo dirección y puerto."""

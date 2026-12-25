@@ -1051,7 +1051,7 @@ function toggle(initial, label, help, onChange) {
     if (onChange && onChange(cb.checked) === false) { cb.checked = !cb.checked; return; }
     node.replaceChildren(tg(cb, label, help));
   });
-  return { node, cb };
+  return { node, cb, set(v) { cb.checked = v; node.replaceChildren(tg(cb, label, help)); } };
 }
 
 function ingestStatusView(st) {
@@ -1113,7 +1113,7 @@ async function settingsView() {
     const bodyJson = { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx], server_https: https.cb.checked, send_keywords: kw.cb.checked };
     if (key.value.trim()) bodyJson.api_key = key.value.trim(); else if (clearKey) bodyJson.clear_api_key = true;
     const r = await api('/api/settings', { method: 'PUT', body: bodyJson });
-    name.value = r.site_name; host.value = r.server_host; key.value = ''; clearKey = false; keyIsSet = r.api_key_set;
+    name.value = r.site_name; host.value = r.server_host; https.set(r.server_https); key.value = ''; clearKey = false; keyIsSet = r.api_key_set;
     key.placeholder = r.api_key_set ? '•••••••• (configurada; déjela vacía para conservarla)' : 'Pegue aquí la API Key que genera el portal del servidor';
     keyBtn.hidden = !r.api_key_set;
     state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;

@@ -650,7 +650,10 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
             if t.site_name is not None:
                 new["site_name"] = st.clean_site_name(t.site_name)
             if t.server_host is not None:
-                new["server_host"] = st.clean_server_host(t.server_host)
+                host, url_https = st.split_server_url(t.server_host)      # acepta URL pegada: el esquema fija HTTPS
+                new["server_host"] = st.clean_server_host(host)
+                if url_https is not None:
+                    t.server_https = url_https
             if t.backup_minutes is not None:
                 new["backup_minutes"] = st.clean_backup_minutes(t.backup_minutes)
             if t.server_https is not None:

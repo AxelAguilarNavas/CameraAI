@@ -709,7 +709,7 @@ def test_ajustes_guardan_normalizan_y_auditan(ctx):
     assert "ajustes" in acts
 
 
-@pytest.mark.parametrize("host", ["http://x.com", "10.0.0.256", "a b", "x@y.com", "host:99999", "host/ruta", "-a.com", "1.2.3"])
+@pytest.mark.parametrize("host", ["10.0.0.256", "a b", "x@y.com", "host:99999", "host/ruta", "-a.com", "1.2.3"])
 def test_ajustes_rechazan_servidor_invalido(ctx, host):
     c, db, gw = ctx
     login(c)

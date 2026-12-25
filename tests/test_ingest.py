@@ -477,3 +477,13 @@ def test_la_aplicacion_arranca_el_hilo_solo_si_se_pide(tmp_path):
     db = Database(tmp_path / "t.db", SecretBox())
     app = server.create_app(db, StubGateway(), start_gateway=False)
     assert app.state.sender.thread is None
+
+
+def test_api_acepta_url_pegada_y_toma_https_del_esquema(api):
+    c, db, srv, sender = api
+    r = c.put("/api/settings", json={"server_host": "http://localhost:3000/v1/ingest", "server_https": True})
+    assert r.status_code == 200 and r.json()["server_host"] == "localhost:3000" and r.json()["server_https"] is False
+    r = c.put("/api/settings", json={"server_host": "https://eventos.ejemplo.com/"})
+    assert r.json()["server_host"] == "eventos.ejemplo.com" and r.json()["server_https"] is True
+    assert c.put("/api/settings", json={"server_host": "https://usuario:clave@host/"}).status_code == 422
+    assert c.put("/api/settings", json={"server_host": "ftp://host"}).status_code == 422
