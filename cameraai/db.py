@@ -96,7 +96,7 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-from .settings import RETENTION_SECONDS
+from .settings import RETENTION_SECONDS, UNSENT_SECONDS
 
 class Database:
     def __init__(self, path=None, box: SecretBox = None):
@@ -259,10 +259,36 @@ class Database:
                        json.dumps(zone_counts or {})))
             if history:
                 c.execute("INSERT INTO ai_history VALUES(?,?,?)", (cam_id, now, count))
-                c.execute("DELETE FROM ai_history WHERE ts<?", (now - RETENTION_SECONDS,))
+                for (cid,) in c.execute("SELECT DISTINCT camera_id FROM ai_history").fetchall():
+                    c.execute("DELETE FROM ai_history WHERE camera_id=? AND ts<?", (cid, self._cutoff(c, now, "count", cid)))
                 if demo_summary is not None:
                     c.execute("INSERT INTO ai_demo_history VALUES(?,?,?)", (cam_id, now, json.dumps(demo_summary)))
                 c.execute("DELETE FROM ai_demo_history WHERE ts<?", (now - RETENTION_SECONDS,))
+
+    def _cutoff(self, c, now: float, src: str, cam_id: int = None) -> float:
+        """Hasta qué instante se purga una fuente. Normal: 16 h. Con envío al servidor configurado, lo que aún no se
+        envió (posterior al cursor) se conserva mientras no haya conexión, hasta 7 días como máximo; lo ya
+        enviado sigue purgándose a las 16 h."""
+        cutoff = now - RETENTION_SECONDS
+        try:
+            host = c.execute("SELECT value FROM settings WHERE key='server_host'").fetchone()
+            key = c.execute("SELECT 1 FROM settings WHERE key='api_key_enc'").fetchone()
+            if not key or not host or not json.loads(host["value"]):
+                return cutoff
+            r = c.execute("SELECT value FROM ingest_state WHERE key='cursors'").fetchone()
+            cur = json.loads(r["value"]) if r else {}
+            if src in ("count", "heat"):
+                last = float(cur.get(src, {}).get(str(cam_id), 0))
+            elif src == "kw":
+                kws = c.execute("SELECT value FROM settings WHERE key='send_keywords'").fetchone()
+                if not kws or not json.loads(kws["value"]):
+                    return cutoff                       # palabras no autorizadas: nunca se envían, no se retienen más
+                last = float((cur.get("kw") or [now])[0])
+            else:
+                last = float((cur.get(src) or [0])[0])
+        except Exception:
+            return cutoff
+        return min(cutoff, max(last, now - UNSENT_SECONDS))
 
     def ai_demo_history(self, cam_id: int, minutes=60):
         with self._conn() as c:
@@ -277,7 +303,7 @@ class Database:
         now = ts or time.time()
         with self._conn() as c:
             c.execute("INSERT INTO kw_events(camera_id,ts,word,cat,conf) VALUES(?,?,?,?,?)", (cam_id, now, word, cat, conf))
-            c.execute("DELETE FROM kw_events WHERE ts<?", (now - self.KW_KEEP,))
+            c.execute("DELETE FROM kw_events WHERE ts<?", (self._cutoff(c, now, "kw"),))
 
     def kw_status_set(self, cam_id: int, state: str):
         with self._conn() as c:
@@ -350,7 +376,7 @@ class Database:
         with self._conn() as c:
             c.execute("INSERT INTO zone_history(camera_id,zone_id,zone_name,ts,interval,data) VALUES(?,?,?,?,?,?)",
                       (cam_id, zone_id, name, now, interval, json.dumps(data)))
-            c.execute("DELETE FROM zone_history WHERE ts<?", (now - self.ZONE_HISTORY_KEEP,))
+            c.execute("DELETE FROM zone_history WHERE ts<?", (self._cutoff(c, now, "zh"),))
 
     def zone_history_get(self, cam_id: int, zone_id: int, minutes: int, limit=200000):
         with self._conn() as c:
@@ -374,7 +400,8 @@ class Database:
             for k, v in cells.items():
                 cur[k] = round(cur.get(k, 0.0) + v, 3)
             c.execute("INSERT OR REPLACE INTO ai_heat VALUES(?,?,?)", (cam_id, bucket, json.dumps(cur)))
-            c.execute("DELETE FROM ai_heat WHERE bucket<?", (now - self.HEAT_KEEP,))
+            for (cid,) in c.execute("SELECT DISTINCT camera_id FROM ai_heat").fetchall():
+                c.execute("DELETE FROM ai_heat WHERE camera_id=? AND bucket<?", (cid, self._cutoff(c, now, "heat", cid)))
             c.execute("COMMIT")
 
     def heat_get(self, cam_id: int, minutes: int):

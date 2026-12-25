@@ -23,7 +23,7 @@ lote vacío para comprobar la clave (401 = rechazada; 400 = clave aceptada y sob
   con un **cursor persistente por fuente** (tabla `ingest_state`). Un cursor solo avanza con `accepted`, `duplicate` o un
   rechazo de validación (reintentar no lo arregla; se cuenta y se guarda el motivo de los últimos 5). Un fallo de red, 401, 429,
   5xx o «error interno al guardar» no avanza nada: los datos siguen locales y se reintentan.
-- **Retención local**: **16 h como máximo para todos los datos** (conteos, historial por zona, mapa de calor, palabras), enviados o no (`RETENTION_HOURS` en `settings.py`). Si el servidor no responde más de 16 h, lo más antiguo se pierde sin haberse enviado. El panel muestra «pendientes».
+- **Retención local**: lo **ya enviado** (y todo si no hay envío configurado) se purga a las **16 h** (`RETENTION_HOURS`). Lo **aún no enviado** se sigue acumulando mientras no haya conexión, hasta **7 días** como máximo (`UNSENT_HOURS`); pasado eso se pierde lo más antiguo. Las palabras solo se acumulan si el envío de palabras está autorizado. Las gráficas y descargas de la aplicación muestran como máximo las últimas 16 h. El panel muestra «pendientes».
 - **Tipos y `event_id` estables** (idempotentes): `count` `c-{cam}-{ts}` (una muestra por cámara cada 60 s), `zone_history`
   `zh-{cam}-{zona}-{ts}` (con `age_scheme: "20y-v1"` solo si la zona mide edad), `heat_bucket` `h-{cam}-{cubeta}` (solo cubetas de 10 min
   **ya cerradas**, celdas > 0, índices 0–575), `keyword` `k-{cam}-{ms}-{id}`. Lo no medido se **omite** (ausente ≠ cero).

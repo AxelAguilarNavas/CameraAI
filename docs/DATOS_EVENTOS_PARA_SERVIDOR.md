@@ -21,7 +21,7 @@ personas, credenciales de cámaras. Las cajas por persona existen solo en memori
 **no forman parte** de lo que debe viajar al servidor.
 
 ## 3. Conteo total por cámara — `ai_history`
-Un punto cada **10 s** (`HISTORY_EVERY`), retención local **16 h**.
+Un punto cada **10 s** (`HISTORY_EVERY`), retención local **16 h** (hasta 7 días si aún no se envió; ver `ENVIO_AL_SERVIDOR.md`).
 
 | Campo | Tipo | Significado |
 |---|---|---|

@@ -10,6 +10,8 @@ SITE_NAME_MAX = 60
 RETENTION_HOURS = 16                                    # máximo que el equipo conserva cualquier dato (conteos, zonas, calor, palabras)
 RETENTION_SECONDS = RETENTION_HOURS * 3600
 RETENTION_MINUTES = RETENTION_HOURS * 60
+UNSENT_HOURS = 7 * 24                                   # sin conexión: lo que aún no se envió se sigue acumulando hasta 7 días
+UNSENT_SECONDS = UNSENT_HOURS * 3600
 BACKUP_MIN, BACKUP_MAX, BACKUP_DEFAULT = 5, RETENTION_MINUTES, 60    # minutos entre envíos (nunca más que la retención)
 DEFAULTS = {"site_name": "", "server_host": "", "backup_minutes": BACKUP_DEFAULT,
             "server_https": True,            # HTTPS por defecto; HTTP solo para pruebas en red local

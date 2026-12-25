@@ -334,27 +334,66 @@ def test_con_fallo_no_se_borra_nada_aunque_este_activado(env):
         assert c.execute("SELECT COUNT(*) FROM ai_history").fetchone()[0] == 120 and c.execute("SELECT COUNT(*) FROM zone_history").fetchone()[0] == 2
 
 
-def test_todo_se_purga_a_las_16_horas_enviado_o_no(env):
-    from cameraai.settings import RETENTION_SECONDS
-    db, cid, srv, sender = env
-    assert RETENTION_SECONDS == 16 * 3600
-    ahora = time.time()
-    viejo, justo = ahora - RETENTION_SECONDS - 60, ahora - RETENTION_SECONDS + 600
+def _sembrar_viejos(db, cid, ahora):
+    from cameraai.settings import RETENTION_SECONDS, UNSENT_SECONDS
+    a17h, a3d, a8d = ahora - RETENTION_SECONDS - 3600, ahora - 3 * 86400, ahora - UNSENT_SECONDS - 3600
+    datos = {"samples": 1, "avg": 1.0, "min": 1, "max": 1}
     with db._conn() as c:
-        for ts in (viejo, justo):
+        for ts in (a17h, a3d, a8d):
             c.execute("INSERT INTO ai_history VALUES(?,?,?)", (cid, ts, 2))
-            c.execute("INSERT INTO ai_demo_history VALUES(?,?,?)", (cid, ts, "{}"))
-    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=viejo)
-    db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=justo)
-    db.kw_event_add(cid, "a", "personalizada", 0.9, ts=viejo)
-    db.kw_event_add(cid, "b", "personalizada", 0.9, ts=justo)
-    db.ai_write(cid, 1, [], 5.0, "m", history=True)                 # dispara la purga de conteos y demografía
+            c.execute("INSERT INTO ai_heat VALUES(?,?,?)", (cid, int(ts // 600 * 600), json.dumps({"1": 1})))
+    for ts in (a17h, a3d, a8d):
+        db.zone_history_add(cid, 7, "Barra", 60, datos, ts=ts)
+        db.kw_event_add(cid, "x", "personalizada", 0.9, ts=ts)
+    return a17h, a3d, a8d
+
+
+def _disparar_purga(db, cid, ahora):
+    db.ai_write(cid, 1, [], 5.0, "m", history=True)
     db.zone_history_add(cid, 7, "Barra", 60, {"samples": 1, "avg": 1.0, "min": 1, "max": 1}, ts=ahora)
-    db.kw_event_add(cid, "c", "personalizada", 0.9, ts=ahora)
+    db.kw_event_add(cid, "y", "personalizada", 0.9, ts=ahora)
+    db.heat_add(cid, {"1": 1.0}) if hasattr(db, "heat_add") else None
+
+
+def _restantes(db, cid, edades):
     with db._conn() as c:
-        n = lambda t, col: c.execute(f"SELECT COUNT(*) FROM {t} WHERE {col}<?", (ahora - RETENTION_SECONDS,)).fetchone()[0]
-        assert (n("ai_history", "ts"), n("ai_demo_history", "ts"), n("zone_history", "ts"), n("kw_events", "ts")) == (0, 0, 0, 0)
-        assert c.execute("SELECT COUNT(*) FROM ai_history WHERE ts=?", (justo,)).fetchone()[0] == 1       # lo reciente se conserva
+        return {nombre: sorted(
+            1 if any(abs(r[0] - e) < 700 for e in [edades[0]]) else 2 if any(abs(r[0] - e) < 700 for e in [edades[1]]) else 3
+            for r in c.execute(sql).fetchall() if r[0] < time.time() - 3600)
+            for nombre, sql in (("count", "SELECT ts FROM ai_history"), ("zona", "SELECT ts FROM zone_history"),
+                                ("calor", "SELECT bucket FROM ai_heat"), ("palabras", "SELECT ts FROM kw_events"))}
+
+
+def test_sin_conexion_lo_no_enviado_se_acumula_hasta_7_dias_y_lo_enviado_se_purga_a_las_16_h(env):
+    """17 h (1), 3 d (2) y 8 d (3) de antigüedad. Con envío configurado y nada enviado: se conserva hasta 7 d."""
+    db, cid, srv, sender = env
+    db.settings_set({"send_keywords": True})
+    sender.keywords_changed(True)
+    ahora = time.time()
+    edades = _sembrar_viejos(db, cid, ahora)
+    db.ingest_state_set("cursors", {"kw": [ahora - 30 * 86400, 0]})               # palabras: autorizadas desde hace mucho
+    _disparar_purga(db, cid, ahora)
+    r = _restantes(db, cid, edades)
+    assert r["count"] == r["zona"] == r["palabras"] == [1, 2]                      # 17 h y 3 d siguen; 8 d se purgó
+    assert r["calor"] == [1, 2]
+    # ya enviado (cursor al presente): vuelve a la retención normal de 16 h
+    db.ingest_state_set("cursors", {"count": {str(cid): ahora}, "zh": [ahora, 10**9], "heat": {str(cid): ahora}, "kw": [ahora, 10**9]})
+    _disparar_purga(db, cid, ahora)
+    assert _restantes(db, cid, edades) == {"count": [], "zona": [], "calor": [], "palabras": []}
+
+
+def test_sin_envio_configurado_o_sin_autorizar_palabras_se_purga_a_las_16_h(env):
+    db, cid, srv, sender = env
+    ahora = time.time()
+    edades = _sembrar_viejos(db, cid, ahora)
+    db.api_key_clear()                                                             # sin envío configurado
+    _disparar_purga(db, cid, ahora)
+    assert _restantes(db, cid, edades) == {"count": [], "zona": [], "calor": [], "palabras": []}
+    db.api_key_set(KEY)                                                            # con envío pero palabras sin autorizar
+    edades = _sembrar_viejos(db, cid, ahora)
+    _disparar_purga(db, cid, ahora)
+    r = _restantes(db, cid, edades)
+    assert r["palabras"] == [] and r["count"] == [1, 2]
 
 
 def test_las_consultas_y_la_frecuencia_nunca_pasan_de_16_horas(api):

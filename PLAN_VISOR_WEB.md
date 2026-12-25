@@ -405,3 +405,7 @@ Mediciones en esta MacBook Pro M1 (16 GB), solo la IA (`tools/benchmark.py`; no 
 - Constante única `RETENTION_HOURS = 16` (`cameraai/settings.py`): todos los datos locales se purgan a las 16 h, enviados o no. Sustituye a los plazos anteriores (24 h, 7 y 14 días) y a la excepción de 7 días de §24.
 - La frecuencia de envío va de 5 min a 16 h (un valor guardado mayor se recorta) para no perder datos entre envíos. Periodos de gráficas, mapa de calor y CSV: máximo 16 h.
 - Consecuencia: tras un corte de red de más de 16 h se pierde lo más antiguo.
+
+## 26. Acumulación sin conexión: hasta 7 días (T-048)
+- `Database._cutoff` decide la purga por fuente: 16 h normalmente; con envío configurado, lo posterior al cursor de envío se conserva hasta `UNSENT_HOURS` (7 d). Matiza §25: el límite de 16 h aplica a lo ya enviado y a las vistas; lo pendiente puede acumularse 7 días.
+- Riesgo: si el servidor nunca responde, se acumulan hasta 7 días de datos (decenas de miles de filas por cámara), asumible en SQLite.
