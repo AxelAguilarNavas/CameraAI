@@ -57,6 +57,15 @@ Atomicidad, reutilización, seguridad y verificación con evidencia — ver
   categoría). No identifica a quien habla. Activarlo exige aviso, base legal y consentimiento según el país
   (grabación/interceptación de conversaciones, privacidad laboral; T-005 abierta). La UI pide confirmación.
 - **Envío al servidor (T-043)**: solo agregados anónimos (conteos, historial por zona, mapa de calor); nunca imágenes, audio ni texto libre. La API Key es un secreto (cifrada, nunca en repo, logs, UI ni chat). Las palabras detectadas solo se envían si el cliente lo autorizó (interruptor apagado por defecto, con confirmación). HTTPS por defecto. Ver `docs/ENVIO_AL_SERVIDOR.md`.
+- **Alta de empleados (T-049…T-060)**: reconocimiento facial solo de empleados inscritos con consentimiento explícito de la propia persona
+  (texto en `cameraai/consent.py`, hoy BORRADOR). Se guardan solo vectores (nunca imágenes), cifrados. **Excepción a la retención de 16 h:**
+  los perfiles de empleados se conservan hasta la baja administrativa. Sin decisión legal (T-005) no se usa con datos reales en clientes.
+  Ver `docs/EMPLEADOS.md`.
+- **Reconocimiento en cámara (Plan 2)**: solo identifica a empleados inscritos y por cámara es opt-in, apagado por defecto, con confirmación de aviso/consentimiento
+  (la API exige `acknowledged`). A quien no está inscrito no se le asigna nombre ni se guarda nada. Se guardan y envían **estancias por persona** (id, cámara, zona, horas;
+  tabla `stays`, pendientes hasta 7 días, lo enviado y cerrado se purga): a diferencia de los conteos, **sí identifican a empleados**; respetar `excluded_zones` y
+  `max_gap_seconds` del servidor. Sin imágenes ni vectores en esos envíos. Sin decisión legal (T-005) no se usa con datos reales en clientes. Ver `docs/RECONOCIMIENTO.md`.
+- **Webcams** como cámaras del sistema (`kind=webcam`, sin IP ni credenciales; `NSCameraUsageDescription` en macOS).
 - **Sin firmware modificado** en cámaras de clientes.
 - **Audio**: solo en vivo; nunca se graba ni se guarda. La IA no guarda video ni imágenes.
 - **Descubrimiento**: solo en redes privadas propias y con autorización de TI del cliente.

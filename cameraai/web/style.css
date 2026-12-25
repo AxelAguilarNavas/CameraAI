@@ -58,6 +58,8 @@ main{display:flex;flex-direction:column;min-width:0}
 @media (hover:none){.menu-btn{opacity:1}}
 .menu-btn:hover,.menu-btn.on{background:#000b}
 .menu{position:absolute;top:44px;right:10px;z-index:3;display:flex;flex-direction:column;gap:2px;min-width:190px;padding:6px;background:#111418ee;backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px #0008}
+.menu{max-height:calc(100% - 52px);overflow-y:auto;overscroll-behavior:contain}
+.menu>*{flex-shrink:0}
 .menu button,.menu select{width:100%;text-align:left;border:0;border-radius:7px;padding:7px 10px;background:transparent;font-size:12px}
 .menu button:hover,.menu select:hover{background:var(--panel2)}
 .menu select option{background:var(--panel)}
@@ -131,8 +133,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:
 
 /* tooltips del menú de la cámara */
 .menu [data-tip]{position:relative}
-.menu [data-tip]:hover::after,.menu [data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;right:calc(100% + 14px);top:50%;transform:translateY(-50%);width:var(--tipw,230px);padding:8px 10px;background:#05070a;color:#dbe1ea;border:1px solid #2f3742;border-radius:8px;font-size:11px;line-height:1.45;font-weight:400;text-align:left;white-space:normal;z-index:20;pointer-events:none;box-shadow:0 8px 24px #000a}
-.menu [data-tip]:hover::before{content:"";position:absolute;right:calc(100% + 8px);top:50%;transform:translateY(-50%);border:6px solid transparent;border-left-color:#2f3742;z-index:20;pointer-events:none}
+.cell>.tip{position:absolute;transform:translateY(-50%);width:230px;max-width:calc(100% - 24px);padding:8px 10px;background:#05070a;color:#dbe1ea;border:1px solid #2f3742;border-radius:8px;font-size:11px;line-height:1.45;font-weight:400;text-align:left;white-space:normal;z-index:20;pointer-events:none;box-shadow:0 8px 24px #000a}
 .menu .opt select{width:100%}
 /* configuración de zonas */
 .zone-editor{max-height:calc(100% - 24px);overflow:auto}
@@ -209,3 +210,33 @@ header .site:empty{display:none}
 .modal .kv span:last-child.st-error{color:var(--bad)}
 .modal .ingest-status .kv{padding:2px 0;color:var(--mut)}
 .modal .ingest-test{margin:6px 0}
+
+/* empleados (alta con consentimiento) */
+.modal .steps{display:flex;gap:6px;margin-bottom:12px;font-size:11px;color:var(--mut)}
+.modal .steps span{padding:2px 8px;border-radius:99px;border:1px solid var(--line)}
+.modal .steps .on{color:var(--txt);border-color:var(--txt)}
+.modal .steps .done{color:var(--ok)}
+.modal .row-ed.end{justify-content:flex-end}
+.modal .consent-text{white-space:pre-wrap;font-family:inherit;font-size:12px;line-height:1.5;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:38vh;overflow:auto;margin:10px 0}
+.modal .warnmsg{color:var(--warn);margin:8px 0}
+.modal .warnmsg button{margin-left:8px}
+.pill{display:inline-block;padding:0 7px;border-radius:99px;font-size:10px;font-weight:600;background:var(--line);color:var(--mut)}
+.pill.ok{color:var(--ok)}.pill.warn{color:var(--warn)}.pill.bad{color:var(--bad)}
+.cap-wrap{position:relative;width:min(300px,36vh);aspect-ratio:1;margin:6px auto}
+.cap-circle{position:absolute;inset:7%;border-radius:50%;overflow:hidden;background:#000}
+.cap-video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.cap-ring{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);pointer-events:none}
+.cap-ring circle{fill:none;stroke-width:3}
+.cap-ring .trk{stroke:var(--line)}
+.cap-ring .bar{stroke:#3b82f6;stroke-linecap:round}
+.cap-prompt{position:absolute;left:50%;bottom:15%;transform:translateX(-50%);width:80%;text-align:center;font-size:17px;font-weight:700;line-height:1.25;color:#fff;text-shadow:0 1px 6px #000,0 0 3px #000;pointer-events:none}
+.cap-prompt.on:not(:empty){background:#000a;border-radius:12px;padding:8px 10px}
+.cap-start{position:absolute;inset:7%;border-radius:50%;background:#0008;border:0;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:pointer}
+.cap-start:disabled{opacity:.5;cursor:default}
+.cap-start[hidden]{display:none}
+.cap-play{width:64px;height:64px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;font-size:26px;padding-left:5px}
+.cap-start:not(:disabled):hover .cap-play{background:#3b82f6;color:#fff}
+.cap-hint{font-size:13px;font-weight:600;text-shadow:0 1px 4px #000}
+
+/* Reconocimiento en cámara: campos numéricos compactos */
+.kv input[type=number] { width: 96px; text-align: right; }

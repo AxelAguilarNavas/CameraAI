@@ -134,7 +134,7 @@ def test_flujo_camara_video_captura_ia(ctx):
     assert snap.status_code == 200 and snap.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/cameras/{cid}/ptz").json() == {"supported": False}
     assert c.post(f"/api/cameras/{cid}/ptz/move", json={"pan": 1}).status_code == 409
-    assert c.post(f"/api/cameras/{cid}/ai", json={"enabled": True}).json() == {"enabled": True, "demographics": False}
+    assert c.post(f"/api/cameras/{cid}/ai", json={"enabled": True}).json() == {"enabled": True, "demographics": False, "model": "nano"}
     db.ai_write(cid, 3, [[0.1, 0.1, 0.2, 0.4, 0.9]], 5.0, "yolox_s")
     assert c.get(f"/api/cameras/{cid}/ai").json()["latest"]["count"] == 3
     assert c.delete(f"/api/cameras/{cid}").status_code == 200
@@ -221,7 +221,7 @@ def test_ia_puede_activarse_sin_tocar_demografia(ctx, monkeypatch):
     monkeypatch.setattr(demographics, "available", lambda: True)
     c.post(f"/api/cameras/{cid}/ai", json={"demographics": True})
     r = c.post(f"/api/cameras/{cid}/ai", json={"enabled": False}).json()
-    assert r == {"enabled": False, "demographics": True}
+    assert r == {"enabled": False, "demographics": True, "model": "nano"}
 
 
 def test_demografia_solo_guarda_agregados(ctx):

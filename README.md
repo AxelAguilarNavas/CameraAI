@@ -41,6 +41,7 @@ pip install -r requirements.txt
 python tools/fetch_go2rtc.py                # gateway go2rtc para este sistema
 python tools/fetch_models.py                # modelos YOLOX (SHA-256 verificado)
 python tools/fetch_models.py demografia     # opcional: edad y sexo aproximados
+python tools/fetch_models.py rostros         # opcional: alta de empleados y reconocimiento en cámara (~40 MB); ver docs/EMPLEADOS.md y docs/RECONOCIMIENTO.md
 python tools/fetch_models.py voz            # opcional: palabras en el audio (~40 MB)
 python -m cameraai doctor                   # diagnóstico: hardware, red, herramientas
 python -m cameraai run                      # inicia y abre el portal http://127.0.0.1:8080 en el navegador

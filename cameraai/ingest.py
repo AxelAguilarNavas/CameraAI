@@ -58,7 +58,7 @@ def http_request(method: str, url: str, key: str = "", body: bytes = None, timeo
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with _opener.open(req, timeout=timeout) as r:
-            code, raw = r.status, r.read(2_000_000)
+            code, raw = r.status, r.read(20_000_000)
     except urllib.error.HTTPError as e:
         code, raw = e.code, e.read(200_000)
     except (urllib.error.URLError, OSError, ValueError) as e:       # incluye TLS y tiempo agotado

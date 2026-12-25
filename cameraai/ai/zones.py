@@ -20,10 +20,19 @@ MIN_INTERVAL, MAX_INTERVAL, DEFAULT_INTERVAL = 10, 600, 60   # segundos entre re
 HISTORY_KEEP_MINUTES = 16 * 60                  # igual que settings.RETENTION_MINUTES
 
 
+CUT_EDGE = 0.97          # una caja que llega a ese 97 % de la altura está cortada por el borde inferior de la imagen
+HIP = 0.75               # ... y se toma como apoyo el 75 % de su altura (caderas), no el borde
+
+
 def anchor(box):
-    """Punto de apoyo de la persona: centro de la base de la caja, normalizado y acotado a 0-1."""
+    """Punto de apoyo de la persona: centro de la base de la caja (los pies), normalizado y acotado a 0-1.
+    Si la persona está cortada por el borde inferior de la imagen (sentada tras una mesa, cerca de la cámara) sus pies
+    no se ven y la base de la caja cae fuera de cualquier zona dibujada; en ese caso se usa el nivel de las caderas."""
     x1, y1, x2, y2 = box[:4]
-    return min(max((x1 + x2) / 2, 0.0), 1.0), min(max(y2, 0.0), 1.0)
+    y = y2
+    if y2 >= CUT_EDGE and y2 > y1:
+        y = y1 + HIP * (y2 - y1)
+    return min(max((x1 + x2) / 2, 0.0), 1.0), min(max(y, 0.0), 1.0)
 
 
 def point_in_polygon(x, y, pts):

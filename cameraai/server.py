@@ -4,10 +4,15 @@ Seguridad: login obligatorio (cookie HttpOnly SameSite=Strict), cabecera anti-CS
 operaciones que modifican, credenciales de cámaras solo en el servidor, IP validadas
 (solo red privada), límite de intentos de login y registro de auditoría.
 """
+import base64
 import csv
 import io
 import json
 import os
+import random
+import re
+import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from threading import Lock
@@ -21,8 +26,12 @@ from pydantic import BaseModel, Field, field_validator
 from . import doctor as doctor_mod
 from . import discovery as discovery_mod
 from . import gateway as gw_mod
+from . import webcams as webcams_mod
+from .stays_sync import flush_stays
 from .db import Database
+from . import consent as consent_mod
 from .ingest import Sender, http_request
+from .staff_api import StaffApiError, StaffClient
 from . import settings as st_mod
 from .netutil import mask_url
 from .paths import web_dir
@@ -52,6 +61,7 @@ class CameraIn(BaseModel):
     password: str = Field(default="", max_length=256)
     rtsp_url: str = Field(default="", max_length=300)
     force: bool = False
+    device: str = Field(default="", max_length=200)      # solo webcams: identificador del dispositivo (kind="webcam")
 
 
 class CameraEdit(BaseModel):
@@ -82,6 +92,23 @@ class PtzMove(BaseModel):
 class AiToggle(BaseModel):
     enabled: Optional[bool] = None
     demographics: Optional[bool] = None       # estimación aproximada de edad/género (opt-in)
+    model: Optional[Literal["nano", "s"]] = None   # modelo de detección de personas de esta cámara
+
+
+class RecogToggle(BaseModel):
+    enabled: bool
+    acknowledged: bool = False        # el administrador confirmó el aviso/consentimiento (obligatorio para activar)
+
+
+class RecogConfigIn(BaseModel):
+    similarity: Optional[float] = None
+    margin: Optional[float] = None
+    min_obs: Optional[int] = None
+    reverify_s: Optional[float] = None
+    contradict_n: Optional[int] = None
+    check_every_s: Optional[float] = None
+    min_face_px: Optional[int] = None
+    min_face_score: Optional[float] = None
 
 
 class SettingsIn(BaseModel):
@@ -109,6 +136,7 @@ class ZoneIn(BaseModel):
     points: list[tuple[float, float]] = Field(min_length=3, max_length=60)
     gender: bool = False                      # estimar sexo (aprox.) dentro de la zona
     age: bool = False                         # estimar rango de edad (aprox.) dentro de la zona
+    recog: bool = False                       # reconocer empleados inscritos dentro de la zona (opt-in)
     store: bool = True                        # guardar historial de la zona
     interval: int = Field(default=zonelib.DEFAULT_INTERVAL, ge=zonelib.MIN_INTERVAL, le=zonelib.MAX_INTERVAL)
     color: Optional[str] = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")   # color para identificar la zona
@@ -133,6 +161,44 @@ class ZoneIn(BaseModel):
 
 class ZonesIn(BaseModel):
     zones: list[ZoneIn] = Field(max_length=zonelib.MAX_ZONES)
+    recog_ack: bool = False           # el administrador confirmó el aviso/consentimiento del reconocimiento (zona con «Rostro»)
+
+
+def detector_models_available() -> list:
+    from .ai.detector import MODELS
+    from .paths import model_path
+    return [k for k, (name, _) in MODELS.items() if model_path(name).exists()]
+
+
+EXTERNAL_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,200}\.[^@\s]{2,}$")
+PHONE = re.compile(r"^[0-9+()\-. ]{5,40}$")
+MAX_FRAMES, MAX_FRAME_B64 = 30, 1_400_000          # fotogramas por solicitud y tamaño máximo de cada uno (base64)
+
+
+EMP_SYNC_TRIES = 3                                      # 1 intento + 2 reintentos
+EMP_SYNC_MAX_WAIT = 20 * 60                             # espera aleatoria entre intentos: nunca más de 20 min
+RECOG_SYNC_MINUTES = 15                                 # mientras haya reconocimiento activo, el equipo se sincroniza con el servidor cada tanto
+EMP_SYNC_HOUR = 3                                       # sincronización diaria de empleados: 3:00 a.m.
+
+
+class FramesIn(BaseModel):
+    frames: list[str] = Field(min_length=1, max_length=MAX_FRAMES)
+
+
+class EmployeeIn(FramesIn):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(default="", max_length=254)
+    phone: str = Field(default="", max_length=40)
+    external_id: Optional[str] = Field(default=None, max_length=64)    # vacío: lo genera CameraAI
+    consent_accepted: bool = False                                     # lo marca la propia persona
+    policy_version: str = Field(default="", max_length=60)
+
+
+class EmployeeContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(default="", max_length=254)
+    phone: str = Field(default="", max_length=40)
 
 
 class DiscoverIn(BaseModel):
@@ -141,9 +207,12 @@ class DiscoverIn(BaseModel):
 
 
 def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gateway=True, start_ingest=None,
-               ingest_poster=None) -> FastAPI:
+               ingest_poster=None, face_embedder=None) -> FastAPI:
     db = db or Database()
     sender = Sender(db, poster=ingest_poster or http_request)
+    staff = StaffClient(ingest_poster or http_request)
+    emp_lock = Lock()                                  # una operación de empleados a la vez (alta, baja, reintento)
+    embedder_box = {"e": face_embedder}
     start_ingest = start_gateway if start_ingest is None else start_ingest
     gateway = gateway or gw_mod.Gateway(external=os.environ.get("CAMERAAI_EXTERNAL_GO2RTC") == "1")
     registered = set()
@@ -155,6 +224,8 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         cam = db.get_camera(cam_id)
         if not cam:
             return
+        if cam["kind"] == "webcam":
+            return ensure_webcam_streams(cam, force)
         user, pwd = db.camera_credentials(cam_id)
         with reg_lock:
             for quality in ("main", "sub"):
@@ -163,8 +234,26 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                     continue
                 src = gw_mod.go2rtc_source(source_url(cam, user, pwd, quality),
                                            cam["audio_codec"], cam["video_codec"] or "h264")
+                try:
+                    gateway.delete_stream(name)          # evita que quede una fuente anterior (p. ej. de una webcam que tuvo ese id)
+                except Exception:
+                    pass
                 gateway.set_stream(name, src)
                 registered.add(name)
+
+    def ensure_webcam_streams(cam: dict, force=False):
+        """Una webcam admite un solo lector: el flujo principal abre el dispositivo y el secundario lo reutiliza."""
+        main, sub = gw_mod.stream_name(cam["id"], "main"), gw_mod.stream_name(cam["id"], "sub")
+        with reg_lock:
+            if main in registered and not force:
+                return
+            plat = webcams_mod.system()
+            dev = webcams_mod.resolve(cam["device"], webcams_mod.list_webcams(), plat)
+            if not dev:
+                raise RuntimeError("La webcam no está conectada o no hay permiso de cámara.")
+            gateway.set_stream(main, webcams_mod.go2rtc_source(plat, dev, cam["width"] or 1280, cam["height"] or 720))
+            gateway.set_stream(sub, gw_mod.local_rtsp_url(cam["id"], "main"))     # reutiliza el flujo ya abierto (un solo lector)
+            registered.update((main, sub))
 
     def drop_streams(cam_id: int):
         with reg_lock:
@@ -185,9 +274,45 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                     ensure_streams(cam["id"], force=True)
                 except Exception:
                     pass
+        wd_stop = threading.Event()
         if start_ingest:
             sender.start()
+
+            def wd_loop():                              # avisa al servidor de las bajas pendientes cada 5 min
+                while not wd_stop.wait(300):
+                    try:
+                        flush_withdrawals()
+                    except Exception:
+                        pass
+            threading.Thread(target=wd_loop, name="bajas", daemon=True).start()
+
+            def sync_loop():                            # sincronización diaria de empleados a las 3:00 (hora del negocio)
+                while not wd_stop.wait(60):
+                    try:
+                        emp_sync_tick(time.time())
+                    except Exception:
+                        pass
+            threading.Thread(target=sync_loop, name="sync-empleados", daemon=True).start()
+
+            def stays_loop():                           # envía estancias cada minuto y sincroniza empleados cada 15 min mientras haya reconocimiento
+                last_sync = 0.0
+                while not wd_stop.wait(60):
+                    try:
+                        cfg = sender.config()
+                        if not cfg["configured"] or not any(c["ai_recog"] for c in db.list_cameras()):
+                            continue
+                        if time.time() - last_sync >= RECOG_SYNC_MINUTES * 60:
+                            last_sync = time.time()
+                            try:
+                                run_sync("automático")
+                            except StaffApiError:
+                                pass
+                        flush_stays(db, ingest_poster or http_request, cfg)
+                    except Exception:
+                        pass
+            threading.Thread(target=stays_loop, name="estancias", daemon=True).start()
         yield
+        wd_stop.set()
         if start_ingest:
             sender.stop()
         if start_gateway:
@@ -278,6 +403,8 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
 
     @app.post("/api/cameras")
     def add_camera(c: CameraIn, user=Depends(user_dep)):
+        if c.kind == "webcam":
+            return add_webcam(c, user)
         try:
             info = describe_camera(c.ip, c.brand, c.kind, c.http_port, c.rtsp_port, c.onvif_port,
                                    c.username, c.password, c.rtsp_url)
@@ -298,9 +425,41 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                 db.update_camera(cam_id, notes=mask_url(f"gateway: {e}"))
         return db.get_camera(cam_id)
 
+    def add_webcam(c: CameraIn, user):
+        if not c.device.strip():
+            raise HTTPException(422, "Elija una webcam de la lista.")
+        plat = webcams_mod.system()
+        dev = webcams_mod.resolve(c.device.strip(), webcams_mod.list_webcams(), plat)
+        if not dev and not c.force:
+            raise HTTPException(422, "No se encontró esa webcam. Revise que esté conectada y que CameraAI tenga permiso de cámara.")
+        if any(o["kind"] == "webcam" and o["device"] == c.device.strip() for o in db.list_cameras()):
+            raise HTTPException(409, "Esa webcam ya está registrada")
+        cam_id = db.add_camera(name=c.name.strip(), ip=webcams_mod.WEBCAM_IP, brand="generica", kind="webcam", http_port=None,
+                               rtsp_port=None, onvif_port=None, main_path=c.device.strip(), sub_path=c.device.strip(),
+                               device=c.device.strip(), audio_codec="", video_codec="h264", width=1280, height=720, ptz_path="",
+                               ptz_profile="", verdict="VERDE" if dev else "ROJO", model="Webcam",
+                               notes=webcams_mod.exclusive_note(plat), username="", password="")
+        db.log(user["username"], "webcam_agregada", cam_id, c.device.strip()[:80])
+        if dev:
+            try:
+                ensure_streams(cam_id)
+            except Exception as e:
+                db.update_camera(cam_id, notes=mask_url(f"gateway: {e}"))
+        return db.get_camera(cam_id)
+
+    @app.get("/api/webcams")
+    def list_webcams_ep(user=Depends(user_dep)):
+        plat = webcams_mod.system()
+        have = {o["device"] for o in db.list_cameras() if o["kind"] == "webcam"}
+        devs = webcams_mod.list_webcams()
+        return {"platform": plat, "note": webcams_mod.exclusive_note(plat),
+                "webcams": [{"name": d["name"], "device": d["device"], "registered": d["device"] in have} for d in devs]}
+
     @app.put("/api/cameras/{cam_id}")
     def edit_camera(c: CameraEdit, cam=Depends(camera_dep), user=Depends(user_dep)):
         changed = []
+        if cam["kind"] == "webcam" and any(getattr(c, k) is not None for k in ("ip", "brand", "kind", "http_port", "rtsp_port", "onvif_port")):
+            raise HTTPException(422, "Una webcam solo permite cambiar el nombre.")
         name = c.name.strip() if c.name is not None else None
         if name is not None and not name:
             raise HTTPException(422, "El nombre no puede estar vacío")
@@ -360,6 +519,16 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
 
     @app.post("/api/cameras/{cam_id}/test")
     def retest(cam=Depends(camera_dep), user=Depends(user_dep)):
+        if cam["kind"] == "webcam":
+            dev = webcams_mod.resolve(cam["device"], webcams_mod.list_webcams())
+            db.update_camera(cam["id"], verdict="VERDE" if dev else "ROJO",
+                             notes=webcams_mod.exclusive_note() if dev else "Webcam no encontrada o sin permiso de cámara.")
+            if dev:
+                try:
+                    ensure_streams(cam["id"], force=True)
+                except Exception as e:
+                    db.update_camera(cam["id"], notes=mask_url(f"gateway: {e}"))
+            return db.get_camera(cam["id"])
         u, p = db.camera_credentials(cam["id"])
         try:
             info = describe_camera(cam["ip"], cam["brand"], cam["kind"], cam["http_port"],
@@ -446,7 +615,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         return {"supported": bool(cam["ptz_path"])}
 
     def _ptz_args(cam):
-        if not cam["ptz_path"]:
+        if not cam["ptz_path"] or cam["kind"] == "webcam":
             raise HTTPException(409, "Esta cámara no tiene PTZ")
         u, p = db.camera_credentials(cam["id"])
         return cam["ip"], cam["onvif_port"], cam["ptz_path"], cam["ptz_profile"], u, p
@@ -466,6 +635,7 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
     def ai_state(cam=Depends(camera_dep), user=Depends(user_dep)):
         from .ai import demographics
         return {"enabled": bool(cam["ai_enabled"]), "demographics": bool(cam["ai_demo"]),
+                "model": cam["ai_model"], "models_available": detector_models_available(),
                 "demographics_available": demographics.available(), "latest": db.ai_latest(cam["id"])}
 
     @app.post("/api/cameras/{cam_id}/ai")
@@ -474,6 +644,10 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         if t.demographics and not demographics.available():
             raise HTTPException(409, "Faltan los modelos de edad/género. Ejecute: python tools/fetch_models.py demografia")
         changes = {}
+        if t.model is not None:
+            if t.model not in detector_models_available():
+                raise HTTPException(409, f"Falta el modelo {t.model}. Ejecute: python tools/fetch_models.py")
+            changes["ai_model"] = t.model
         if t.enabled is not None:
             changes["ai_enabled"] = 1 if t.enabled else 0
         if t.demographics is not None:
@@ -487,10 +661,12 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                 raise HTTPException(502, mask_url(str(e)))
         if t.enabled is not None:
             db.log(user["username"], "ia_on" if t.enabled else "ia_off", cam["id"])
+        if t.model is not None:
+            db.log(user["username"], "ia_modelo", cam["id"], t.model)
         if t.demographics is not None:
             db.log(user["username"], "demografia_on" if t.demographics else "demografia_off", cam["id"])
         return {"enabled": bool(changes.get("ai_enabled", cam["ai_enabled"])),
-                "demographics": bool(changes.get("ai_demo", cam["ai_demo"]))}
+                "demographics": bool(changes.get("ai_demo", cam["ai_demo"])), "model": changes.get("ai_model", cam["ai_model"])}
 
     # ------------------------------------------------------------ palabras en el audio (POC, opt-in)
     def _kw_state(cam):
@@ -567,13 +743,35 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         from .ai import demographics
         if any(z.kind == "count" and (z.gender or z.age) for z in body.zones) and not demographics.available():
             raise HTTPException(409, "Faltan los modelos de edad/género. Ejecute: python tools/fetch_models.py demografia")
+        if any(z.kind == "count" and z.recog for z in body.zones):
+            from .ai import faceid
+            if not faceid.available():
+                raise HTTPException(409, "Faltan los modelos de rostros. Ejecute: python tools/fetch_models.py rostros")
+        want_recog = any(z.kind == "count" and z.recog for z in body.zones)
+        if want_recog and not cam["ai_recog"]:     # «Rostro» en una zona enciende el reconocimiento de la cámara (con su consentimiento)
+            if user.get("role") != "admin":
+                raise HTTPException(403, "Solo un administrador puede activar el reconocimiento facial.")
+            if not body.recog_ack:
+                raise HTTPException(422, "Confirme el aviso/consentimiento para activar el reconocimiento facial.")
+            if not cam["ai_enabled"]:
+                raise HTTPException(409, "Active primero la IA de conteo en esta cámara (botón «IA»).")
+            from .ai import faceid as _fid
+            if not db.recog_gallery(_fid.MODEL, _fid.MODEL_VERSION):
+                raise HTTPException(409, "No hay empleados inscritos todavía. Registre empleados primero.")
+            try:
+                ensure_streams(cam["id"])
+            except Exception as e:
+                raise HTTPException(502, mask_url(str(e)))
         res = db.zones_replace(cam["id"], [
             {"id": z.id, "name": z.name, "kind": z.kind, "points": [list(p) for p in z.points],
              "gender": z.gender and z.kind == "count", "age": z.age and z.kind == "count",
-             "store": z.store and z.kind == "count", "interval": z.interval,
+             "store": z.store and z.kind == "count", "recog": z.recog and z.kind == "count", "interval": z.interval,
              "color": z.color.lower() if z.color else None} for z in body.zones])
+        if want_recog and not cam["ai_recog"]:
+            db.update_camera(cam["id"], ai_recog=1)
+            db.log(user["username"], "reconocimiento_on", cam["id"], f"desde zonas; aviso confirmado; política={consent_mod.POLICY_VERSION}")
         feats = sum(1 for z in res if z["gender"] or z["age"])
-        db.log(user["username"], "zonas_guardadas", cam["id"], f"{len(res)} zonas, {feats} con sexo/edad")
+        db.log(user["username"], "zonas_guardadas", cam["id"], f"{len(res)} zonas, {feats} con sexo/edad, {sum(1 for z in res if z['recog'])} con rostro")
         return res
 
     def _zone_of(cam_id: int, zone_id: int):
@@ -732,6 +930,421 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
     @app.get("/api/doctor")
     def doctor(user=Depends(user_dep)):
         return doctor_mod.run()
+
+    # ------------------------------------------------------------ empleados (alta con consentimiento)
+    def admin_dep(user=Depends(user_dep)):
+        if user["role"] != "admin":
+            raise HTTPException(403, "Solo un administrador puede gestionar empleados.")
+        return user
+
+    def embedder():
+        from .ai import faceid
+        if embedder_box["e"] is None:
+            if not faceid.available():
+                raise HTTPException(503, "Falta el modelo de rostros. Instálelo con: python tools/fetch_models.py rostros")
+            embedder_box["e"] = faceid.FaceEmbedder()
+        return embedder_box["e"]
+
+    def decode_frames(frames: list):
+        import cv2
+        import numpy as np
+        out = []
+        for f in frames:
+            if len(f) > MAX_FRAME_B64:
+                out.append(None)
+                continue
+            try:
+                raw = base64.b64decode(f.split(",", 1)[1] if f.startswith("data:") else f, validate=False)
+                out.append(cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR))
+            except Exception:
+                out.append(None)
+        return out
+
+    def emp_public(e: dict, detail=False):
+        keys = ("id", "external_id", "name", "status", "policy_version", "consent_at", "created_at", "created_by",
+                "faces", "faces_pending", "last_error", "source")
+        d = {k: e[k] for k in keys}
+        if detail:
+            d["email"], d["phone"] = e["email"], e["phone"]
+        return d
+
+    def staff_http(e: StaffApiError):
+        code = 409 if str(e.code).startswith("409") else (503 if e.code == "sin_servidor" else 502)
+        return HTTPException(code, str(e))
+
+    def flush_withdrawals():
+        """Avisa al servidor de las bajas ya aplicadas en el equipo. Devuelve cuántas quedan pendientes."""
+        cfg = sender.config()
+        if not cfg["configured"]:
+            return len(db.withdrawals_pending())
+        for w in db.withdrawals_pending():
+            try:
+                staff.withdraw(cfg, w["external_id"], delete=True)
+                db.withdrawal_done(w["external_id"])
+            except StaffApiError as e:
+                if e.code == "404":                      # el servidor no la conoce: nada que avisar
+                    db.withdrawal_done(w["external_id"])
+                    continue
+                db.withdrawal_failed(w["external_id"], str(e))
+                if e.retry or e.code in ("401", "sin_servidor"):
+                    break                                # sin servidor no tiene caso seguir con las demás
+        return len(db.withdrawals_pending())
+
+    def send_faces(cfg, emp_id: int, replace_first: bool = False) -> str:
+        """Envía los vectores aún no enviados. Devuelve '' si todo salió bien o el motivo del fallo."""
+        emp = db.employee_get(emp_id)
+        for fid, model, ver, vec in db.employee_faces_unsent(emp_id):
+            try:
+                staff.add_face(cfg, emp["external_id"], model, ver, vec, replace=replace_first)
+                replace_first = False
+            except StaffApiError as e:
+                db.employee_set_state(emp_id, "registrado", str(e))
+                return str(e)
+            db.employee_face_sent(fid)
+        db.employee_set_state(emp_id, "inscrito", "")
+        return ""
+
+    @app.get("/api/employees")
+    def employees_list(user=Depends(admin_dep)):
+        from .ai import faceid
+        cfg = sender.config()
+        pending = flush_withdrawals() if cfg["configured"] and db.withdrawals_pending() else len(db.withdrawals_pending())
+        return {"employees": [emp_public(e) for e in db.employee_list()], "consent": consent_mod.current(),
+                "faces_available": embedder_box["e"] is not None or faceid.available(),
+                "server_configured": cfg["configured"], "pending_withdrawals": pending,
+                "last_sync": db.ingest_state_get("emp_sync_last")}
+
+    @app.get("/api/employees/{emp_id}")
+    def employee_get(emp_id: int, user=Depends(admin_dep)):
+        e = db.employee_get(emp_id)
+        if not e:
+            raise HTTPException(404, "Empleado no encontrado")
+        return emp_public(e, detail=True)
+
+    @app.post("/api/employees/check")
+    def employees_check(body: FramesIn, user=Depends(admin_dep)):
+        """Revisa la calidad de la ráfaga sin guardar ni enviar nada (para repetir la captura si hace falta)."""
+        from .ai import faceburst
+        r = faceburst.process_burst(decode_frames(body.frames), embedder())
+        return {"accepted": r["accepted"], "total": len(body.frames), "usable": r["usable"],
+                "message": r["message"], "rejected": r["rejected"]}
+
+    @app.post("/api/employees")
+    def employees_create(body: EmployeeIn, user=Depends(admin_dep)):
+        from .ai import faceburst, faceid
+        name = " ".join(body.name.split())
+        email, phone = body.email.strip(), body.phone.strip()
+        if not name or any(ord(ch) < 32 for ch in name):
+            raise HTTPException(422, "El nombre no es válido.")
+        if email and not EMAIL.match(email):
+            raise HTTPException(422, "El correo no es válido.")
+        if phone and not PHONE.match(phone):
+            raise HTTPException(422, "El teléfono no es válido.")
+        if not body.consent_accepted or body.policy_version != consent_mod.POLICY_VERSION:
+            raise HTTPException(422, "La persona debe aceptar el consentimiento vigente antes del registro.")
+        ext = (body.external_id or "").strip() or "emp-" + secrets.token_hex(6)
+        if not EXTERNAL_ID.match(ext):
+            raise HTTPException(422, "El id solo admite letras, números, punto, guion y guion bajo (hasta 64).")
+        cfg = sender.config()
+        if not cfg["configured"]:
+            raise HTTPException(409, "Configure primero el servidor y la API Key en Configuración: el alta se envía al servidor.")
+        emb = embedder()
+        with emp_lock:
+            if db.employee_by_external(ext):
+                raise HTTPException(409, "Ya existe un empleado con ese id en este equipo.")
+            res = faceburst.process_burst(decode_frames(body.frames), emb)
+            if not res["usable"]:
+                raise HTTPException(422, res["message"])
+            if any(w["external_id"] == ext for w in db.withdrawals_pending()):    # una baja anterior sin avisar: primero se avisa
+                if flush_withdrawals() and any(w["external_id"] == ext for w in db.withdrawals_pending()):
+                    raise HTTPException(503, "Hay una baja anterior con ese id que aún no se pudo avisar al servidor; reintente.")
+            accepted_at = int(time.time())
+            try:
+                reg = staff.register(cfg, ext, name, email, phone, consent_mod.POLICY_VERSION, accepted_at)
+            except StaffApiError as e:
+                db.log(user["username"], "empleado_alta_fallida", None, f"{ext}: {e}")
+                raise staff_http(e)
+            emp_id = db.employee_create(ext, name, email, phone, "registrado", reg["person_id"], consent_mod.POLICY_VERSION,
+                                        accepted_at, user["username"], res["vectors"], faceid.MODEL, faceid.MODEL_VERSION)
+            err = send_faces(cfg, emp_id)
+            db.log(user["username"], "empleado_alta", None,
+                   f"{ext} consentimiento={consent_mod.POLICY_VERSION} vectores={res['accepted']}" + ("" if not err else " (faltan por enviar)"))
+        return {"employee": emp_public(db.employee_get(emp_id)), "warning": err, "accepted": res["accepted"],
+                "rejected": res["rejected"]}
+
+    @app.put("/api/employees/{emp_id}")
+    def employee_update(emp_id: int, body: EmployeeContactIn, user=Depends(admin_dep)):
+        """Edita nombre/correo/teléfono. Primero se avisa al servidor (register es idempotente por external_id) y solo si
+        lo acepta se guarda aquí: así ambos lados nunca quedan distintos. No toca rostros ni consentimiento."""
+        name = " ".join(body.name.split())
+        email, phone = body.email.strip(), body.phone.strip()
+        if not name or any(ord(ch) < 32 for ch in name):
+            raise HTTPException(422, "El nombre no es válido.")
+        if email and not EMAIL.match(email):
+            raise HTTPException(422, "El correo no es válido.")
+        if phone and not PHONE.match(phone):
+            raise HTTPException(422, "El teléfono no es válido.")
+        cfg = sender.config()
+        if not cfg["configured"]:
+            raise HTTPException(409, "Configure primero el servidor y la API Key en Configuración: el cambio se envía al servidor.")
+        with emp_lock:
+            e = db.employee_get(emp_id)
+            if not e:
+                raise HTTPException(404, "Empleado no encontrado")
+            if e["source"] == "servidor":
+                raise HTTPException(409, "Este perfil viene del servidor (se inscribió en otro local): edítelo donde se inscribió.")
+            if (name, email, phone) == (e["name"], e["email"] or "", e["phone"] or ""):
+                return emp_public(e, detail=True)
+            try:
+                staff.register(cfg, e["external_id"], name, email, phone, e["policy_version"], e["consent_at"])
+            except StaffApiError as x:
+                db.log(user["username"], "empleado_edicion_fallida", None, f"{e['external_id']}: {x}")
+                raise staff_http(x)
+            db.employee_update_contact(emp_id, name, email, phone)
+            db.log(user["username"], "empleado_edicion", None, e["external_id"])
+        return emp_public(db.employee_get(emp_id), detail=True)
+
+    @app.post("/api/employees/{emp_id}/retry")
+    def employee_retry(emp_id: int, user=Depends(admin_dep)):
+        cfg = sender.config()
+        if not cfg["configured"]:
+            raise HTTPException(409, "Configure primero el servidor y la API Key en Configuración.")
+        with emp_lock:
+            e = db.employee_get(emp_id)
+            if not e:
+                raise HTTPException(404, "Empleado no encontrado")
+            err = send_faces(cfg, emp_id)
+            db.log(user["username"], "empleado_reintento", None, f"{e['external_id']}: " + (err or "ok"))
+        if err:
+            raise HTTPException(502, err)
+        return emp_public(db.employee_get(emp_id))
+
+    @app.delete("/api/employees/{emp_id}")
+    def employee_delete(emp_id: int, user=Depends(admin_dep)):
+        """Baja: el equipo borra de inmediato el perfil y los vectores; luego avisa al servidor (con reintento)."""
+        with emp_lock:
+            cur = db.employee_get(emp_id)
+            if cur and cur["source"] == "servidor":
+                raise HTTPException(409, "Este perfil viene del servidor (se inscribió en otro local). La baja se hace donde se inscribió o en el portal; "
+                                         "al desaparecer del servidor se quita de aquí en la próxima sincronización.")
+            ext = db.employee_delete(emp_id)
+            if ext is None:
+                raise HTTPException(404, "Empleado no encontrado")
+            db.log(user["username"], "empleado_baja", None, ext)
+            pending = flush_withdrawals()
+            notified = not any(w["external_id"] == ext for w in db.withdrawals_pending())
+        return {"deleted": True, "server_notified": notified, "pending_withdrawals": pending}
+
+    def srv_vectors(item) -> list:
+        """Vectores válidos (mismo modelo y dimensión) de un empleado devuelto por el servidor."""
+        from .ai import faceid
+        out = []
+        for f in (item.get("faces") or []):
+            e = f.get("embedding") if isinstance(f, dict) else None
+            if (isinstance(f, dict) and f.get("model") == faceid.MODEL and f.get("model_version") == faceid.MODEL_VERSION
+                    and isinstance(e, list) and len(e) == faceid.DIMS
+                    and all(isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) < 1e3 for x in e)):
+                out.append([float(x) for x in e])
+        return out
+
+    def sig(vs) -> list:
+        return sorted(tuple(round(float(x), 4) for x in v) for v in vs)
+
+    def run_sync(actor: str) -> dict:
+        """Sincronización completa con el servidor (manual o diaria). Lanza StaffApiError si el servidor no responde.
+        El servidor es la fuente compartida entre locales: se importa el 100 % de sus empleados autorizados con sus
+        vectores (para reconocerlos aquí); CameraAI sigue siendo la fuente de nombre/contacto de los que inscribe."""
+        from .ai import faceid
+        cfg = sender.config()
+        if not cfg["configured"]:
+            raise StaffApiError("Configure primero el servidor y la API Key en Configuración.", "sin_servidor")
+        with emp_lock:
+            flush_withdrawals()
+            skip = {w["external_id"] for w in db.withdrawals_pending()}
+            try:
+                srv = staff.list_employees(cfg, faceid.MODEL, faceid.MODEL_VERSION)
+            except StaffApiError as e:
+                db.log(actor, "empleado_sync_fallida", None, str(e))
+                db.ingest_state_set("emp_sync_last", {"ts": time.time(), "by": actor, "error": str(e)})
+                raise
+            policy = str(srv.get("policy_version") or "")[:60]
+            gap, excl = srv.get("max_gap_seconds"), srv.get("excluded_zones")
+            db.ingest_state_set("emp_policy", {      # lo que el reconocimiento en cámara debe respetar (Plan 2, T-066)
+                "max_gap_seconds": gap if isinstance(gap, (int, float)) and not isinstance(gap, bool) and 10 <= gap <= 86400 else 300,
+                "excluded_zones": [{"camera_id": z["camera_id"], "zone_id": z["zone_id"]} for z in (excl if isinstance(excl, list) else [])
+                                   if isinstance(z, dict) and isinstance(z.get("camera_id"), int) and isinstance(z.get("zone_id"), int)][:500]})
+            auth = {x["external_id"]: x for x in srv["employees"] if isinstance(x, dict) and isinstance(x.get("external_id"), str)}
+            pend = {x["external_id"]: x for x in srv.get("pending_enrollment", []) if isinstance(x, dict) and isinstance(x.get("external_id"), str)}
+            res = {"checked": 0, "ok": 0, "updated": [], "imported": [], "resent": [], "revoked": [], "removed": [], "failed": []}
+            local = set()
+            for e in db.employee_list():
+                ext = e["external_id"]
+                local.add(ext)
+                if ext in skip:
+                    continue
+                res["checked"] += 1
+                full = db.employee_get(e["id"])
+                if ext in auth:
+                    vs = srv_vectors(auth[ext])
+                    if not vs:
+                        res["failed"].append({"external_id": ext, "error": "El servidor tiene vectores de otro modelo; no se pueden usar aquí."})
+                        continue
+                    if full["status"] == "inscrito" and sig(vs) == sig(v for _, _, v in db.employee_faces_all(e["id"])):
+                        res["ok"] += 1
+                        continue
+                    db.employee_faces_replace(e["id"], vs, faceid.MODEL, faceid.MODEL_VERSION)
+                    db.employee_set_state(e["id"], "inscrito", "", person_id=auth[ext].get("person_id") if isinstance(auth[ext].get("person_id"), int) else None)
+                    if e["source"] == "servidor" and policy:
+                        db.employee_set_meta(e["id"], policy)
+                    res["updated"].append(ext)
+                elif ext in pend:
+                    if full["faces"] == 0:
+                        res["ok"] += 1                    # con consentimiento, sin captura todavía (en ninguno de los dos lados)
+                        continue
+                    db.employee_faces_mark_unsent(e["id"])           # solo aquí hay vectores: se envían
+                    err = send_faces(cfg, e["id"])
+                    (res["failed"].append({"external_id": ext, "error": err}) if err else res["resent"].append(ext))
+                elif e["source"] == "servidor":           # importado y ya no existe allá: se quita de este equipo
+                    db.employee_remove_local(e["id"])
+                    db.log(actor, "empleado_sync_quitado", None, ext)
+                    res["removed"].append(ext)
+                elif full["status"] == "revocado":
+                    res["ok"] += 1
+                else:                                     # inscrito aquí y el servidor ya no lo autoriza: baja o revocación allá
+                    db.employee_faces_delete(e["id"])
+                    db.employee_set_state(e["id"], "revocado", "El servidor ya no lo tiene autorizado (baja o revocación).")
+                    db.log(actor, "empleado_sync_revocado", None, ext)
+                    res["revoked"].append(ext)
+            now = time.time()
+            for ext, item in {**pend, **auth}.items():    # el 100 % de los empleados del servidor que aún no están aquí
+                if ext in local or ext in skip or not EXTERNAL_ID.match(ext):
+                    continue
+                person_id = item.get("person_id") if isinstance(item.get("person_id"), int) else None
+                if ext in auth:
+                    vs = srv_vectors(auth[ext])
+                    if not vs:
+                        res["failed"].append({"external_id": ext, "error": "El servidor tiene vectores de otro modelo; no se pueden usar aquí."})
+                        continue
+                    name = (pend.get(ext) or {}).get("name") or ext
+                    db.employee_create(ext, " ".join(str(name).split())[:120] or ext, "", "", "inscrito", person_id, policy, 0,
+                                       actor, vs, faceid.MODEL, faceid.MODEL_VERSION, sent=True, source="servidor")
+                else:
+                    name = " ".join(str(item.get("name") or ext).split())[:120] or ext
+                    db.employee_create(ext, name, "", "", "pendiente", person_id, policy, 0, actor, [], faceid.MODEL,
+                                       faceid.MODEL_VERSION, sent=True, source="servidor")
+                res["imported"].append(ext)
+            db.log(actor, "empleado_sync", None, f"revisados={res['checked']} importados={len(res['imported'])} "
+                   f"actualizados={len(res['updated'])} reenviados={len(res['resent'])} revocados={len(res['revoked'])} "
+                   f"quitados={len(res['removed'])} fallidos={len(res['failed'])}")
+            db.ingest_state_set("emp_sync_last", {"ts": now, "by": actor, **{k: (len(v) if isinstance(v, list) else v) for k, v in res.items()}})
+        return res
+
+    sync_state = {"day": "", "attempts": 0, "next": 0.0, "last": 0.0}
+
+    def emp_sync_tick(now: float) -> str:
+        """Se llama cada minuto. A partir de las 3:00 (hora del negocio) intenta la sincronización diaria una vez; si el
+        servidor falla, reintenta hasta 2 veces más, esperando entre cada intento un tiempo aleatorio de 30 s a 20 min.
+        Tras 3 intentos fallidos lo anota en la auditoría y espera al día siguiente. Si el equipo estaba apagado a las 3:00,
+        se pone al día al arrancar. Devuelve 'ok' | 'fallo' | 'agotado' | '' (nada que hacer)."""
+        from datetime import datetime
+        local_now = datetime.fromtimestamp(now, st_mod.tz_for(db.settings_get()["timezone"]))
+        today = local_now.strftime("%Y-%m-%d")
+        if sync_state["day"] != today:
+            sync_state.update(day=today, attempts=0, next=0.0)
+        if (local_now.hour < EMP_SYNC_HOUR or sync_state["attempts"] >= EMP_SYNC_TRIES or now < sync_state["next"]
+                or db.ingest_state_get("emp_sync_day") == today or not sender.config()["configured"]):
+            return ""
+        sync_state["attempts"] += 1
+        try:
+            run_sync("automático")
+        except StaffApiError as e:
+            if sync_state["attempts"] >= EMP_SYNC_TRIES:
+                db.log("automático", "empleado_sync_agotada", None, f"{EMP_SYNC_TRIES} intentos fallidos: {e}")
+                return "agotado"
+            sync_state.update(last=now, next=now + random.uniform(30, EMP_SYNC_MAX_WAIT))
+            return "fallo"
+        db.ingest_state_set("emp_sync_day", today)
+        return "ok"
+
+    app.state.emp_sync_tick = emp_sync_tick
+    app.state.emp_sync_wait = lambda: max(0.0, sync_state["next"] - sync_state["last"])
+
+    @app.post("/api/employees/sync")
+    def employees_sync(user=Depends(admin_dep)):
+        try:
+            return run_sync(user["username"])
+        except StaffApiError as e:
+            raise staff_http(e)
+
+    @app.post("/api/employee-withdrawals/retry")
+    def withdrawals_retry(user=Depends(admin_dep)):
+        return {"pending_withdrawals": flush_withdrawals()}
+
+    # ------------------------------------------------------------ reconocimiento en cámara (Plan 2, opt-in por cámara)
+    def recog_state(cam):
+        from .ai import faceid
+        return {"enabled": bool(cam["ai_recog"]), "models_available": faceid.available(), "ai_enabled": bool(cam["ai_enabled"]),
+                "employees": len(db.recog_gallery(faceid.MODEL, faceid.MODEL_VERSION)), "draft": consent_mod.DRAFT,
+                "notice": consent_mod.current()["text"]}
+
+    @app.get("/api/cameras/{cam_id}/recognition")
+    def recog_get(cam=Depends(camera_dep), user=Depends(user_dep)):
+        return recog_state(cam)
+
+    @app.post("/api/cameras/{cam_id}/recognition")
+    def recog_set(t: RecogToggle, cam=Depends(camera_dep), user=Depends(admin_dep)):
+        from .ai import faceid
+        if t.enabled:
+            if not t.acknowledged:
+                raise HTTPException(422, "Confirme que el local informó a su personal y cuenta con su consentimiento antes de activar el reconocimiento.")
+            if not faceid.available():
+                raise HTTPException(409, "Faltan los modelos de rostros. Ejecute: python tools/fetch_models.py rostros")
+            if not cam["ai_enabled"]:
+                raise HTTPException(409, "Active primero la IA de conteo en esta cámara.")
+            if not db.recog_gallery(faceid.MODEL, faceid.MODEL_VERSION):
+                raise HTTPException(409, "No hay empleados inscritos todavía. Registre empleados primero.")
+            try:
+                ensure_streams(cam["id"])
+            except Exception as e:
+                raise HTTPException(502, mask_url(str(e)))
+        db.update_camera(cam["id"], ai_recog=1 if t.enabled else 0)
+        db.log(user["username"], "reconocimiento_on" if t.enabled else "reconocimiento_off", cam["id"],
+               f"aviso confirmado; política={consent_mod.POLICY_VERSION}" if t.enabled else "")
+        if not t.enabled:
+            db.recog_present_set(cam["id"], [])
+        return recog_state(db.get_camera(cam["id"]))
+
+    @app.get("/api/recognition/present")
+    def recog_present(user=Depends(user_dep)):
+        """Quién está ahora en cada cámara (últimos segundos). Solo nombres de empleados inscritos."""
+        return {"present": db.recog_present_all(), "pending_stays": db.stays_count_pending(),
+                "status": db.ingest_state_get("stays_status", {})}
+
+    @app.get("/api/recognition/config")
+    def recog_config_get(user=Depends(user_dep)):
+        from .ai.gallery import RecogConfig
+        from .ai.recognition import load_config, load_policy
+        pol = load_policy(db)
+        return {"config": load_config(db).to_dict(), "limits": {k: list(v) for k, v in RecogConfig.LIMITS.items()},
+                "max_gap_seconds": pol["max_gap"], "excluded_zones": len(pol["excluded"])}
+
+    @app.put("/api/recognition/config")
+    def recog_config_put(body: RecogConfigIn, user=Depends(admin_dep)):
+        from .ai.gallery import RecogConfig
+        from .ai.recognition import load_config
+        new = {k: v for k, v in body.model_dump().items() if v is not None}
+        for k, v in new.items():
+            lo, hi = RecogConfig.LIMITS[k]
+            if not lo <= v <= hi:
+                raise HTTPException(422, f"{k} debe estar entre {lo} y {hi}")
+        cfg = {**load_config(db).to_dict(), **new}
+        db.ingest_state_set("recog_config", cfg)
+        db.log(user["username"], "reconocimiento_config", None, ", ".join(f"{k}={v}" for k, v in new.items()))
+        return {"config": load_config(db).to_dict()}
+
+    @app.post("/api/recognition/flush")
+    def recog_flush(user=Depends(admin_dep)):
+        return flush_stays(db, ingest_poster or http_request, sender.config())
 
     # ------------------------------------------------------------ estáticos
     app.mount("/static", StaticFiles(directory=str(web_dir())), name="static")

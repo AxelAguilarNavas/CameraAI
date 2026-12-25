@@ -6,9 +6,11 @@
 #   ./reiniciar.sh --normal     reinicia sin --reload
 #   ./reiniciar.sh --detener    solo detiene el servidor
 #   PORT=8081 ./reiniciar.sh    usa otro puerto (por defecto 8080)
+#   MODEL=nano ./reiniciar.sh   modelo de personas: s (por defecto, detecta mejor) o nano (más ligero)
 set -u
 cd "$(dirname "$0")"
 PORT="${PORT:-8080}"
+MODEL="${MODEL:-s}"
 MODO="--reload"; [ "${1:-}" = "--normal" ] && MODO=""
 SOLO_DETENER=0; [ "${1:-}" = "--detener" ] && SOLO_DETENER=1
 PY=".venv/bin/python"
@@ -61,4 +63,4 @@ fi
 [ "$SOLO_DETENER" = 1 ] && { echo "CameraAI detenido."; exit 0; }
 
 echo "Iniciando CameraAI en http://127.0.0.1:$PORT $MODO (Ctrl+C para detener)…"
-exec "$PY" -m cameraai run --port "$PORT" --no-browser $MODO     # script de desarrollo: no abre otra pestaña en cada reinicio
+exec "$PY" -m cameraai run --port "$PORT" --no-browser --model "$MODEL" $MODO     # script de desarrollo: no abre otra pestaña en cada reinicio

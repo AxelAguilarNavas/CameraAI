@@ -72,6 +72,9 @@ say "ffmpeg: $FFDIR"
 if [ ! -f models/age_gender_retail_0013.onnx ] && ask "¿Instalar el modelo opcional de edad y sexo aproximados (~10 MB)? Requiere aviso y consentimiento en cada cliente."; then
   .venv/bin/python tools/fetch_models.py demografia || echo "Aviso: no se instaló el modelo de edad/sexo."
 fi
+if [ ! -f models/face_sface_2021dec.onnx ] && ask "¿Instalar el modelo opcional de rostros para dar de alta empleados (~40 MB)? Requiere consentimiento de cada empleado."; then
+  .venv/bin/python tools/fetch_models.py rostros || echo "Aviso: no se instaló el modelo de rostros."
+fi
 if [ ! -d models/vosk-es/am ] && ask "¿Instalar el modelo opcional de voz para detectar palabras (~40 MB)? Requiere aviso y consentimiento en cada cliente."; then
   .venv/bin/python tools/fetch_models.py voz || echo "Aviso: no se instaló el modelo de voz."
 fi
@@ -97,6 +100,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>CameraAI busca y muestra las cámaras de su red local.</string>
+  <key>NSCameraUsageDescription</key><string>CameraAI usa la cámara web de este equipo como una cámara más (visor, conteo de personas y, si se activa, reconocimiento de empleados inscritos).</string>
 </dict></plist>
 PLIST
 cat > "$APP/Contents/MacOS/CameraAI" <<LAUNCHER

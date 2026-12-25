@@ -39,6 +39,7 @@ const ZONE_TXT = { count: 'Contar', ignore: 'Ignorar' };
 const HEAT_PERIODS = [[15, '15 min'], [60, '1 hora'], [960, '16 horas']];       // el equipo conserva como máximo 16 h
 const HZ_PERIODS = [[60, '1 hora'], [240, '4 horas'], [960, '16 horas']];
 const CONSENT_TXT = 'Estimación APROXIMADA de edad y sexo (no identifica a nadie y no guarda imágenes).\n\nPuede estar regulada según el país. ¿El establecimiento cuenta con aviso visible y base legal/consentimiento para usarla?';
+const RECOG_TXT = 'RECONOCIMIENTO FACIAL EN ESTA ZONA\n\nSolo identifica a empleados inscritos con su consentimiento y registra el tiempo que permanecen en la zona (se envía al servidor de la empresa). A las demás personas no las identifica ni guarda nada; no se guardan imágenes.\n\n¿El local informó a su personal (aviso visible) y cuenta con base legal y consentimiento según la ley de su país?';
 function fmtInterval(s) {
   if (s < 60) return `${s} s`;
   const m = Math.floor(s / 60), r = s % 60;
@@ -137,7 +138,7 @@ class Cell {
   setCamera(cam) {
     this.exitExpand();
     this.stop();
-    clearInterval(this.heatTimer); this.heatOn = false; this.heat = null; this.editing = null; this.hz = null; this.kw = null; clearInterval(this.hzTimer);
+    clearInterval(this.heatTimer); this.heatOn = false; this.heat = null; this.editing = null; this.hz = null; this.kw = null; this.rg = null; clearInterval(this.hzTimer);
     if (this.ro) { this.ro.disconnect(); this.ro = null; }
     this.cam = cam;
     if (!cam) { this.showEmpty(); return; }
@@ -202,6 +203,11 @@ class Cell {
     this.btnMenu = h('button', { class: 'menu-btn', title: 'Opciones de la cámara', 'aria-label': 'Opciones de la cámara', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); this.toggleMenu(); } }, icon('more', 18));
     this.btnInfo = h('button', { class: 'menu-btn info-btn', title: 'Información del agente de IA', 'aria-label': 'Información del agente de IA', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); this.toggleInfo(); } }, icon('info', 18));
     this.info = h('div', { class: 'menu info-panel', hidden: true });
+    for (const pn of [this.menu, this.info]) {
+      pn.addEventListener('mouseover', e => { const t = e.target.closest('[data-tip]'); if (t && pn.contains(t)) this.showTip(t); else this.hideTip(); });
+      pn.addEventListener('mouseleave', () => this.hideTip());
+      pn.addEventListener('scroll', () => this.hideTip());
+    }
     this.el.className = 'cell';
     this.el.replaceChildren(
       h('div', { class: 'stage', onclick: () => { this.toggleMenu(false); this.toggleInfo(false); } }, this.video, this.zcanvas, this.canvas,
@@ -304,7 +310,7 @@ class Cell {
 
   startEdit() {
     this.editing = { zones: this.zones.map(z => ({ ...z, points: z.points.map(p => [...p]) })), draft: [], kind: 'count', name: '',
-                     cfg: { gender: false, age: false, store: true, interval: 60, color: null }, sel: null, consent: false };
+                     cfg: { gender: false, age: false, recog: false, store: true, interval: 60, color: null }, sel: null, consent: false };
     this.editing.cfg.color = this.freeColor();
     this.zcanvas.classList.add('editing'); this.toggleInfo(false);
     this.renderEditor(); this.drawZones();
@@ -405,16 +411,16 @@ class Cell {
     const name = (this.nameInput && this.nameInput.value.trim()) || `${ed.kind === 'count' ? 'Zona' : 'Ignorar'} ${ed.zones.length + 1}`;
     const count = ed.kind === 'count';
     ed.zones.push({ id: ed.reid ?? null, name: name.slice(0, 40), kind: ed.kind, points: ed.draft,
-                    gender: count && ed.cfg.gender, age: count && ed.cfg.age, store: count && ed.cfg.store, interval: ed.cfg.interval, color: ed.cfg.color });
-    ed.kind = 'count'; ed.reid = null; ed.draft = []; ed.name = ''; ed.cfg = { gender: false, age: false, store: true, interval: 60, color: this.freeColor() };   // cada zona nueva parte de cero (sexo/edad es opt-in)
+                    gender: count && ed.cfg.gender, age: count && ed.cfg.age, recog: count && !!ed.cfg.recog, store: count && ed.cfg.store, interval: ed.cfg.interval, color: ed.cfg.color });
+    ed.kind = 'count'; ed.reid = null; ed.draft = []; ed.name = ''; ed.cfg = { gender: false, age: false, recog: false, store: true, interval: 60, color: this.freeColor() };   // cada zona nueva parte de cero (sexo/edad es opt-in)
     this.renderEditor(); this.drawZones();
   }
 
   async saveZones() {
     const ed = this.editing; if (!ed) return;
     try {
-      this.zones = await api(`/api/cameras/${this.cam.id}/zones`, { method: 'PUT', body: { zones: ed.zones.map(z => ({
-        id: z.id, name: z.name, kind: z.kind, points: z.points, gender: !!z.gender, age: !!z.age, store: !!z.store, interval: z.interval, color: z.color || null })) } });
+      this.zones = await api(`/api/cameras/${this.cam.id}/zones`, { method: 'PUT', body: { recog_ack: ed.zones.some(z => z.kind === 'count' && z.recog), zones: ed.zones.map(z => ({
+        id: z.id, name: z.name, kind: z.kind, points: z.points, gender: !!z.gender, age: !!z.age, recog: !!z.recog, store: !!z.store, interval: z.interval, color: z.color || null })) } });
       this.stopEdit(); this.infoSig = null; this.renderInfo();
       if (this.hz) { this.hz.zoneId = null; }
     } catch (e) { alert('No se pudieron guardar las zonas: ' + e.message); }
@@ -450,11 +456,17 @@ class Cell {
       });
       return tg(cb, label, avail ? help : 'Faltan los modelos. Ejecute: python tools/fetch_models.py demografia');
     };
+    const rcb = h('input', { type: 'checkbox' }); rcb.checked = !!obj.recog;
+    rcb.addEventListener('change', () => {
+      if (rcb.checked && !confirm(RECOG_TXT)) { rcb.checked = false; return; }
+      obj.recog = rcb.checked; this.renderEditor();
+    });
+    const recogTg = tg(rcb, 'Rostro', 'Reconoce a los empleados inscritos dentro de esta zona y registra cuánto tiempo permanecen (solo funciona si la cámara tiene activado «Reconocer empleados» en su información). A los demás no se les identifica ni se guarda nada.');
     const counting = kindOf() === 'count';
     const pc = h('input', { type: 'checkbox' }); pc.checked = counting;
     pc.addEventListener('change', () => {
       setKind(pc.checked ? 'count' : 'ignore');
-      if (!pc.checked) { obj.gender = obj.age = obj.store = false; } else { obj.store = true; }
+      if (!pc.checked) { obj.gender = obj.age = obj.recog = obj.store = false; } else { obj.store = true; }
       this.renderEditor(); this.drawZones();
     });
     const people = tg(pc, 'Personas', 'Activada: se cuentan las personas dentro de la zona. Desactivada: la zona se excluye del conteo (la IA ignora lo que haya allí).');
@@ -473,7 +485,8 @@ class Cell {
       h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Medir'),
         h('div', { class: 'tgs' }, people,
           feat('gender', 'Sexo', 'Estima el sexo aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'),
-          feat('age', 'Edad', 'Estima el rango de edad aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'))),
+          feat('age', 'Edad', 'Estima el rango de edad aproximado de cada persona dentro de esta zona (anónimo, sin guardar imágenes).'),
+          recogTg)),
       h('div', { class: 'row-ed' }, h('span', { class: 'lbl-s' }, 'Historial'),
         tg(store, 'Guardar', 'Guarda un registro con el desglose completo (promedio, mínimo y máximo de personas y, si están activados, sexo y edad).'),
         h('span', { class: 'lbl-s' }, 'Frecuencia'), rng, lab));
@@ -494,7 +507,7 @@ class Cell {
         h('div', { class: 'row-ed' },
           h('button', { title: 'Borra la forma actual y vuelve a dibujarla conservando nombre, funciones e historial', onclick: () => {
             ed.zones.splice(ed.sel, 1); Object.assign(ed, { reid: z.id, kind: z.kind, name: z.name, draft: [], sel: null,
-              cfg: { gender: !!z.gender, age: !!z.age, store: z.kind === 'count' ? !!z.store : true, interval: z.interval || 60, color: z.color || this.freeColor() } });
+              cfg: { gender: !!z.gender, age: !!z.age, recog: !!z.recog, store: z.kind === 'count' ? !!z.store : true, interval: z.interval || 60, color: z.color || this.freeColor() } });
             this.renderEditor(); this.drawZones(); } }, ...withIcon('undo', 'Redibujar')),
           h('button', { class: 'danger', onclick: () => { ed.zones.splice(ed.sel, 1); ed.sel = null; this.renderEditor(); this.drawZones(); } }, ...withIcon('trash', 'Quitar zona')),
           h('button', { onclick: () => { ed.sel = null; this.renderEditor(); this.drawZones(); } }, 'Listo')));
@@ -533,6 +546,48 @@ class Cell {
     }
     if (lat.zones.excluded) out.push(row('Fuera de zona (no contadas)', String(lat.zones.excluded)));
     return out;
+  }
+
+  // ---- reconocimiento de empleados inscritos (opt-in por cámara, apagado por defecto)
+  async loadRecog() {
+    if (!this.cam || state.user.role !== 'admin') return;
+    try {
+      const [st, pr] = await Promise.all([api(`/api/cameras/${this.cam.id}/recognition`), api('/api/recognition/present')]);
+      this.rg = { st, present: pr.present.filter(p => p.camera_id === this.cam.id) };
+    } catch (_) { return; }
+    this.infoSig = null; this.renderInfo();
+  }
+
+  async setRecog(on) {
+    const st = this.rg && this.rg.st;
+    if (on && !confirm('RECONOCIMIENTO DE EMPLEADOS EN ESTA CÁMARA\n\nSolo identifica a empleados inscritos con su consentimiento; a las demás personas no las identifica ni las guarda. '
+      + 'Se registran las zonas y el tiempo que cada empleado permanece en ellas y se envían al servidor de la empresa. No se guardan imágenes.\n\n'
+      + (st && st.draft ? 'ATENCIÓN: el texto de consentimiento es un BORRADOR pendiente de revisión legal; no lo use con datos reales de clientes.\n\n' : '')
+      + '¿El local informó a su personal (aviso visible) y cuenta con base legal y consentimiento según la ley de su país?')) return;
+    try { await api(`/api/cameras/${this.cam.id}/recognition`, { method: 'POST', body: { enabled: on, acknowledged: on } }); }
+    catch (e) { alert('Reconocimiento: ' + e.message); }
+    this.loadRecog();
+  }
+
+  recogSection(kids, row) {
+    if (!this.rg) return;
+    const { st, present } = this.rg, on = !!st.enabled;
+    kids.push(h('div', { class: 'info-sep' }),
+      h('div', { class: 'info-head' }, h('span', {}, 'Reconocer empleados'),
+        h('button', { class: on ? 'pill on' : 'pill', disabled: !on && !(st.models_available && st.ai_enabled && st.employees), onclick: () => this.setRecog(!on) }, on ? 'Activo' : 'Apagado')));
+    if (!st.models_available) kids.push(h('div', { class: 'note' }, 'Faltan los modelos de rostros. Ejecute: python tools/fetch_models.py rostros'));
+    else if (!st.ai_enabled) kids.push(h('div', { class: 'note' }, 'Active primero el agente de IA de esta cámara.'));
+    else if (!st.employees) kids.push(h('div', { class: 'note' }, 'No hay empleados inscritos todavía (menú Empleados).'));
+    else if (!on) kids.push(h('div', { class: 'note' }, `Opcional y apagado por defecto. ${st.employees} empleado(s) inscritos. Requiere aviso y consentimiento según la ley local.`));
+    else {
+      kids.push(row('Presentes ahora', present.length ? String(present.length) : 'nadie identificado'));
+      present.forEach(p => kids.push(row(p.name, p.zone || '—')));
+      const zr = this.zones.filter(z => z.kind === 'count' && z.recog);
+      kids.push(h('div', { class: 'note' }, !this.zones.some(z => z.kind === 'count') ? 'Sin zonas dibujadas: se registra la cámara completa.'
+        : zr.length ? `Se registra solo en: ${zr.map(z => z.name).join(', ')}. Cámbielo en Configuración de zonas → Rostro.`
+        : 'Ninguna zona tiene «Rostro» activado: no se registrará a nadie. Actívelo en Configuración de zonas.'));
+      kids.push(h('div', { class: 'note' }, 'Solo se identifica a empleados inscritos; el resto de las personas solo cuenta en el conteo. No se guardan imágenes.'));
+    }
   }
 
   // ---- palabras en el audio (POC, opt-in): solo se guardan eventos, nunca audio ni texto
@@ -647,9 +702,14 @@ class Cell {
     this.btnInfo.classList.toggle('on', show);
     clearInterval(this.hzTimer);
     if (show) {
-      this.infoSig = null; this.refreshAi(false); this.renderInfo(); this.loadZoneHistory(); this.loadKeywords();
-      this.hzTimer = setInterval(() => { this.loadZoneHistory(); this.loadKeywords(); }, 15000);
+      this.infoSig = null; this.refreshAi(false); this.renderInfo(); this.loadZoneHistory(); this.loadKeywords(); this.loadRecog();
+      this.hzTimer = setInterval(() => { this.loadZoneHistory(); this.loadKeywords(); this.loadRecog(); }, 15000);
     }
+  }
+
+  async setAiModel(m) {
+    try { await api(`/api/cameras/${this.cam.id}/ai`, { method: 'POST', body: { model: m } }); this.infoSig = null; await this.refreshAi(true); }
+    catch (e) { alert('Modelo de detección: ' + e.message); }
   }
 
   async setDemographics(on) {
@@ -668,7 +728,7 @@ class Cell {
     const st = this.lastStats || {};
     const v = st.video, a = st.audio;
     const lat = ai && ai.latest && ai.latest.age < 5 ? ai.latest : null;
-    const sig = JSON.stringify([this.zones.map(z => [z.id, z.name, z.kind, z.store, z.interval]), this.kw && [this.kw.enabled, this.kw.status, this.kw.counts, this.kw.profanity, this.kw.words, this.kw.available], this.hz && this.hz.data && [this.hz.data.records, this.hz.data.summary.avg, this.hz.zoneId, this.hz.minutes],  this.heatOn, this.heatMin, this.heat && this.heat.total, lat && lat.zones, ai && ai.enabled, ai && ai.demographics, ai && ai.demographics_available, lat && [lat.count, lat.fps, lat.model, lat.demo], Math.floor(Date.now() / 3000), v && v.frameWidth, a && a.bytesReceived > 0]);
+    const sig = JSON.stringify([this.zones.map(z => [z.id, z.name, z.kind, z.store, z.interval]), this.kw && [this.kw.enabled, this.kw.status, this.kw.counts, this.kw.profanity, this.kw.words, this.kw.available], this.hz && this.hz.data && [this.hz.data.records, this.hz.data.summary.avg, this.hz.zoneId, this.hz.minutes],  this.heatOn, this.heatMin, this.heat && this.heat.total, lat && lat.zones, this.rg && [this.rg.st.enabled, this.rg.st.employees, this.rg.present.map(p => p.external_id + p.zone)], ai && ai.enabled, ai && ai.model, ai && ai.demographics, ai && ai.demographics_available, lat && [lat.count, lat.fps, lat.model, lat.demo], Math.floor(Date.now() / 3000), v && v.frameWidth, a && a.bytesReceived > 0]);
     if (sig === this.infoSig) return;
     this.infoSig = sig;
     const row = (k, val) => h('div', { class: 'kv' }, h('span', {}, k), h('strong', {}, val));
@@ -678,6 +738,14 @@ class Cell {
         h('button', { class: on ? 'pill on' : 'pill', onclick: () => this.toggleAi() }, on ? 'Activo' : 'Apagado')),
       row('Personas detectadas', on && lat ? String(lat.count) : '—'),
       row('Modelo', lat ? `${lat.model} · ${lat.fps.toFixed(1)} fps` : '—'),
+      h('div', { class: 'kv' }, h('span', {}, 'Detección de personas'), (() => {
+        const sel = h('select', { 'aria-label': 'Modelo de detección de personas', title: 'Ligero: usa menos CPU. Preciso: detecta mejor personas parciales, lejanas o tapadas, con más consumo.',
+          onchange: () => this.setAiModel(sel.value) },
+          h('option', { value: 'nano' }, 'Ligero (nano)'), h('option', { value: 's' }, 'Preciso (s)'));
+        sel.value = (ai && ai.model) || 'nano';
+        const av = (ai && ai.models_available) || [];
+        [...sel.options].forEach(o => { o.disabled = !av.includes(o.value); });
+        return sel; })()),
       row('Actualizado', lat ? `hace ${Math.round(lat.age)} s` : (on ? 'esperando…' : '—')),
       ...(lat && lat.zones && (this.zones.length || lat.zones.excluded) ? this.zoneRows(lat, row) : []),
       row('Transmisión', v ? `${v.frameWidth || '?'}×${v.frameHeight || '?'} · ${Math.round(v.framesPerSecond || 0)} fps · ${a && a.bytesReceived > 0 ? 'con audio' : 'sin audio'}` : '—'),
@@ -716,13 +784,26 @@ class Cell {
       h('div', { class: 'kv' }, h('span', {}, 'Datos acumulados'), h('button', { class: 'pill', onclick: () => this.clearHeat() }, 'Borrar')));
     this.hzSection(kids, row);
     this.kwSection(kids, row);
+    this.recogSection(kids, row);
     this.info.replaceChildren(...kids);
   }
+
+  showTip(t) {                                       // globo de ayuda fuera del menú (el menú se desplaza y recortaría el globo)
+    const c = this.el.getBoundingClientRect(), r = t.getBoundingClientRect(), m = (t.closest('.menu') || t).getBoundingClientRect();
+    this.hideTip();
+    const tp = h('div', { class: 'tip' }, t.getAttribute('data-tip'));
+    tp.style.top = `${Math.min(Math.max(r.top - c.top + r.height / 2, 40), c.height - 40)}px`;
+    tp.style.right = `${c.right - m.left + 10}px`;
+    this.el.append(tp); this.tipEl = tp;
+  }
+
+  hideTip() { if (this.tipEl) { this.tipEl.remove(); this.tipEl = null; } }
 
   toggleMenu(open) {
     const show = open ?? this.menu.hidden;
     if (show) this.toggleInfo(false);
     this.menu.hidden = !show;
+    if (!show) this.hideTip();
     this.btnMenu.setAttribute('aria-expanded', String(show));
     this.btnMenu.classList.toggle('on', show);
   }
@@ -779,7 +860,14 @@ class Cell {
 
   stop(manual = false) {
     this.playing = false; this.cleanup(); clearInterval(this.aiTimer); clearInterval(this.heatTimer); clearInterval(this.hzTimer);
+    this.clearBoxes();
     if (manual && this.btnPlay) { setLabel(this.btnPlay, 'play', 'Reproducir'); this.msg.hidden = false; this.msg.textContent = 'Detenido'; }
+  }
+
+  clearBoxes() {                                   // sin video no debe quedar ningún recuadro ni nombre dibujado
+    this.lastBoxes = []; this.lastOut = []; this.lastNames = []; this.lastDemo = null;
+    if (this.canvas) this.drawBoxes([]);
+    if (this.count && this.btnPlay) this.count.textContent = '…';
   }
 
   async snapshot() {
@@ -844,12 +932,14 @@ class Cell {
       this.aiData = ai; this.renderInfo(); if (!this.editing) this.drawZones();
       setLabel(this.btnAi, 'ai', ai.enabled ? 'IA: activa' : 'IA: conteo');
       this.count.classList.toggle('off', !ai.enabled);
+      if (!this.playing) { this.clearBoxes(); return; }          // una respuesta tardía no debe volver a dibujar con la cámara detenida
       if (!ai.enabled) { this.count.textContent = 'IA apagada'; this.lastBoxes = []; this.drawBoxes([]); return; }
       if (restart) this.aiTimer = setInterval(() => this.refreshAi(false), 1000);
       if (ai.latest && ai.latest.age < 5) {
         this.count.textContent = `${ai.latest.count} pers.`;
         this.lastBoxes = ai.latest.boxes; this.lastDemo = ai.demographics ? ai.latest.demo : null;
         this.lastOut = (ai.latest.zones && ai.latest.zones.out) || [];
+        this.lastNames = (ai.latest.zones && ai.latest.zones.names) || [];
         this.drawBoxes(this.lastBoxes, this.lastDemo);
       } else { this.count.textContent = '…'; this.lastOut = [];; this.lastBoxes = []; this.drawBoxes([]); }
     } catch (_) { /* sesión o red */ }
@@ -870,12 +960,21 @@ class Cell {
     boxes.forEach(([x1, y1, x2, y2], i) => {
       const bx = ox + x1 * dw, by = oy + y1 * dh;
       ctx.strokeRect(bx, by, (x2 - x1) * dw, (y2 - y1) * dh);
-      const p = demo && demo[i];
-      if (!p) return;
-      const txt = `${p.g === 'F' ? 'M' : p.g === 'M' ? 'H' : '?'} · ${p.a}`;
-      const tw = ctx.measureText(txt).width + 10;
-      ctx.fillStyle = '#22c55e'; ctx.fillRect(bx, Math.max(0, by - 18), tw, 18);
-      ctx.fillStyle = '#04120a'; ctx.fillText(txt, bx + 5, Math.max(0, by - 18) + 9);
+      const nm = (this.lastNames || [])[i], p = demo && demo[i];
+      const ty = Math.max(0, by - 18);              // una sola fila sobre el recuadro: primero el nombre (izquierda), luego el resto
+      let x = bx;
+      if (nm) {
+        const w = ctx.measureText(nm).width + 10;
+        ctx.fillStyle = '#2563eb'; ctx.fillRect(x, ty, w, 18);
+        ctx.fillStyle = '#fff'; ctx.fillText(nm, x + 5, ty + 9);
+        x += w;
+      }
+      if (p) {
+        const txt = `${p.g === 'F' ? 'M' : p.g === 'M' ? 'H' : '?'} · ${p.a}`;
+        const tw = ctx.measureText(txt).width + 10;
+        ctx.fillStyle = '#22c55e'; ctx.fillRect(x, ty, tw, 18);
+        ctx.fillStyle = '#04120a'; ctx.fillText(txt, x + 5, ty + 9);
+      }
     });
   }
 }
@@ -977,7 +1076,8 @@ function addForm(prefill = {}, editCam = null) {
   const err = h('div', { class: 'err' });
   const save = h('button', { class: 'primary' }, 'Probar y guardar');
   const bg = modal(editCam ? 'Editar cámara' : 'Agregar cámara',
-    ...(editCam ? [] : [h('button', { class: 'search', onclick: () => { bg.remove(); discoverView(); } }, ...withIcon('search', 'Buscar cámaras en la red'))]),
+    ...(editCam ? [] : [h('button', { class: 'search', onclick: () => { bg.remove(); discoverView(); } }, ...withIcon('search', 'Buscar cámaras en la red')),
+      h('button', { class: 'search', onclick: () => { bg.remove(); webcamView(); } }, ...withIcon('search', 'Detectar cámaras web (USB o integradas)'))]),
     h('div', { class: 'muted' }, editCam ? 'Deje usuario y clave vacíos para conservar los actuales. Si cambia algo de la conexión, la cámara se vuelve a probar.' : 'Use un usuario de solo lectura. La clave se guarda cifrada y nunca se muestra de nuevo.'),
     h('div', { class: 'row' }, h('div', {}, ...field('name', 'Nombre', { maxlength: 80 })), h('div', {}, ...field('ip', 'Dirección IP', { placeholder: '192.168.1.64' }))),
     h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Marca'), brand), h('div', {}, h('label', {}, 'Tipo'), kind)),
@@ -1005,6 +1105,31 @@ function addForm(prefill = {}, editCam = null) {
     } catch (e) { err.textContent = e.message; }
     save.disabled = false; save.textContent = 'Probar y guardar';
   });
+}
+
+async function webcamView() {
+  const body = h('div', {}, h('div', { class: 'muted' }, 'Buscando cámaras web conectadas a este equipo…'));
+  const bg = modal('Cámaras web', body);
+  try {
+    const r = await api('/api/webcams');
+    const rows = r.webcams.map(w => {
+      const name = h('input', { value: w.name.slice(0, 80), maxlength: 80, 'aria-label': 'Nombre' });
+      const err = h('span', { class: 'err' });
+      return h('tr', {}, h('td', {}, w.name), h('td', {}, name),
+        h('td', {}, w.registered ? h('span', { class: 'badge VERDE' }, 'Registrada') :
+          h('button', { class: 'primary', onclick: async ev => {
+            ev.target.disabled = true; err.textContent = '';
+            try { const cam = await api('/api/cameras', { method: 'POST', body: { name: name.value, ip: '', kind: 'webcam', device: w.device } });
+              bg.remove(); await loadCameras(); showCamera(state.cameras.find(c => c.id === cam.id)); }
+            catch (e) { err.textContent = e.message; ev.target.disabled = false; }
+          } }, 'Agregar'), err));
+    });
+    body.replaceChildren(
+      h('div', { class: 'warnmsg' }, r.note),
+      rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ...['Dispositivo', 'Nombre en CameraAI', ''].map(t => h('th', {}, t)))), h('tbody', {}, ...rows))
+        : h('p', {}, 'No se encontró ninguna cámara web. Revise que esté conectada y que CameraAI tenga permiso de cámara (en macOS: Ajustes del Sistema → Privacidad y seguridad → Cámara).'),
+      h('div', { class: 'muted' }, 'Una webcam se usa como cualquier cámara del sistema: visor, conteo con IA y (opcional) reconocimiento de empleados.'));
+  } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); }
 }
 
 async function discoverView() {
@@ -1191,6 +1316,258 @@ async function settingsView() {
   paint();
 }
 
+// ---------------------------------------------------------------- empleados (alta con consentimiento)
+const EMP_STATUS = { inscrito: ['Inscrito', 'ok'], registrado: ['Falta enviar vectores', 'warn'], revocado: ['Revocado en el servidor', 'bad'], pendiente: ['Falta capturar rostro', 'warn'], borrador: ['Borrador', 'warn'] };
+const CAPTURE_STEPS = [['Mire al frente', 5], ['← Gire la cabeza a su izquierda', 4], ['Gire la cabeza a su derecha →', 4], ['Mire al frente y sonría', 4]];
+const CAPTURE_LEAD_MS = 1500;
+const RING_R = 46, RING_LEN = 2 * Math.PI * RING_R;
+const CAPTURE_GAP_MS = 550;
+
+async function employeesView() {
+  const list = h('div', { class: 'camlist' }, h('div', { class: 'muted empty-list' }, 'Cargando…'));
+  const note = h('div', {});
+  const add = h('button', { class: 'add', onclick: () => { bg.remove(); employeeWizard(); } }, ...withIcon('plus', 'Agregar empleado'));
+  const syncOut = h('div', {});
+  const sync = h('button', { class: 'add' }, ...withIcon('refresh', 'Sincronizar con el servidor'));
+  sync.addEventListener('click', async () => {
+    sync.disabled = true; syncOut.replaceChildren(h('div', { class: 'muted' }, 'Sincronizando…'));
+    try {
+      const r = await api('/api/employees/sync', { method: 'POST' });
+      const lines = [h('div', { class: 'okmsg' }, `Revisados ${r.checked}: ${r.ok} al día, ${r.imported.length} importados del servidor, ${r.updated.length} actualizados, ${r.resent.length} reenviados, ${r.revoked.length + r.removed.length} revocados o quitados.`)];
+      if (r.revoked.length) lines.push(h('div', { class: 'warnmsg' }, `El servidor ya no tiene autorizados a: ${r.revoked.join(', ')}. Se borraron sus vectores aquí; para reconocerlos de nuevo hay que darlos de baja e inscribirlos otra vez.`));
+      r.failed.forEach(x => lines.push(h('div', { class: 'warnmsg' }, `${x.external_id}: ${x.error}`)));
+      syncOut.replaceChildren(...lines);
+    } catch (e) { syncOut.replaceChildren(h('div', { class: 'err' }, e.message)); }
+    sync.disabled = false; draw();
+  });
+  const bg = modal('Empleados', h('div', { class: 'muted' }, 'Perfiles para el reconocimiento de asistencia. Se guardan cifrados en este equipo hasta que un administrador los dé de baja. Nunca se guardan fotos.'), note, list, add, sync, syncOut);
+  const draw = async () => {
+    let r;
+    try { r = await api('/api/employees'); } catch (e) { list.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+    const notes = [];
+    if (!r.server_configured) notes.push(h('div', { class: 'warnmsg' }, 'Configure el servidor y la API Key en Configuración: el alta se envía al servidor.'));
+    if (!r.faces_available) notes.push(h('div', { class: 'warnmsg' }, 'Falta el modelo de rostros. Instálelo con: python tools/fetch_models.py rostros'));
+    if (r.pending_withdrawals) notes.push(h('div', { class: 'warnmsg' }, `${r.pending_withdrawals} baja(s) ya aplicadas aquí aún no se avisaron al servidor. `,
+      h('button', { onclick: async () => { try { await api('/api/employee-withdrawals/retry', { method: 'POST' }); } catch (e) { alert(e.message); } draw(); } }, 'Reintentar aviso')));
+    const ls = r.last_sync;
+    if (ls) notes.push(h('div', { class: ls.error ? 'warnmsg' : 'muted' }, `Última sincronización (${ls.by}): ${new Date(ls.ts * 1000).toLocaleString('es')}${ls.error ? ' · falló: ' + ls.error : ''}. Se repite sola todos los días a las 3:00.`));
+    else notes.push(h('div', { class: 'muted' }, 'Aún no se ha sincronizado. Se sincroniza sola todos los días a las 3:00.'));
+    note.replaceChildren(...notes);
+    add.disabled = !r.faces_available || !r.server_configured; sync.disabled = !r.server_configured;
+    if (!r.employees.length) { list.replaceChildren(h('div', { class: 'muted empty-list' }, 'Aún no hay empleados registrados.')); return; }
+    list.replaceChildren(...r.employees.map(e => {
+      const [label, cls] = EMP_STATUS[e.status] || [e.status, 'warn'];
+      return h('div', { class: 'cam' },
+        h('div', { class: 'info' },
+          h('div', { class: 'name' }, e.name, h('span', { class: `pill ${cls}` }, label), e.source === 'servidor' ? h('span', { class: 'pill' }, 'Del servidor') : null),
+          h('div', { class: 'sub' }, `${e.external_id} · ${e.faces} vectores${e.faces_pending ? ` (${e.faces_pending} sin enviar)` : ''} · consentimiento ${e.policy_version}, ${new Date(e.consent_at * 1000).toLocaleDateString('es')}${e.last_error ? ' · ' + e.last_error : ''}`)),
+        e.source === 'servidor' ? null : h('button', { title: 'Editar contacto', 'aria-label': 'Editar contacto', onclick: () => { bg.remove(); employeeEdit(e.id); } }, icon('edit', 15)),
+        e.faces_pending ? h('button', { title: 'Reintentar el envío', 'aria-label': 'Reintentar el envío', onclick: async () => { try { await api(`/api/employees/${e.id}/retry`, { method: 'POST' }); } catch (x) { alert(x.message); } draw(); } }, icon('refresh', 15)) : null,
+        e.source === 'servidor' ? null : h('button', { class: 'danger', title: 'Dar de baja', 'aria-label': 'Dar de baja', onclick: async () => {
+          if (!confirm(`¿Dar de baja a «${e.name}»?\n\nSe borran de este equipo su perfil y sus vectores faciales y se avisa al servidor para que borre los suyos. No se puede deshacer.`)) return;
+          try {
+            const d = await api(`/api/employees/${e.id}`, { method: 'DELETE' });
+            if (!d.server_notified) alert('La baja se aplicó en este equipo, pero el servidor no respondió. Se reintentará el aviso automáticamente.');
+          } catch (x) { alert(x.message); }
+          draw();
+        } }, icon('trash', 15)));
+    }));
+  };
+  draw();
+}
+
+async function employeeEdit(id) {
+  const body = h('div', {}, h('div', { class: 'muted' }, 'Cargando…'));
+  const bg = modal('Editar contacto', body);
+  let e;
+  try { e = await api(`/api/employees/${id}`); } catch (x) { body.replaceChildren(h('div', { class: 'err' }, x.message)); return; }
+  const f = {};
+  const field = (k, label, attrs = {}) => { f[k] = h('input', { autocomplete: 'off', value: e[k] || '', ...attrs }); return [h('label', {}, label), f[k]]; };
+  const err = h('div', { class: 'err' });
+  const save = h('button', { class: 'primary' }, 'Guardar y enviar');
+  save.addEventListener('click', async () => {
+    const v = { name: f.name.value.trim(), email: f.email.value.trim(), phone: f.phone.value.trim() };
+    if (!v.name) { err.textContent = 'Escriba el nombre.'; return; }
+    save.disabled = true; err.textContent = '';
+    try { await api(`/api/employees/${id}`, { method: 'PUT', body: v }); bg.remove(); employeesView(); }
+    catch (x) { err.textContent = x.message; save.disabled = false; }
+  });
+  body.replaceChildren(
+    h('div', { class: 'muted' }, `Id: ${e.external_id}. El cambio se envía al servidor y solo se guarda aquí si el servidor lo acepta. No cambia el rostro ni el consentimiento.`),
+    ...field('name', 'Nombre completo', { maxlength: 120 }),
+    h('div', { class: 'row' }, h('div', {}, ...field('email', 'Correo', { type: 'email', maxlength: 254 })), h('div', {}, ...field('phone', 'Teléfono', { maxlength: 40 }))),
+    err, h('div', { class: 'row-ed end' }, h('button', { onclick: () => { bg.remove(); employeesView(); } }, 'Cancelar'), save));
+}
+
+function employeeWizard() {
+  const data = { name: '', email: '', phone: '', external_id: '' };
+  let policy = null, frames = [], stream = null, busy = false;
+  const body = h('div', {});
+  const bg = modal('Agregar empleado', body);
+  const stopStream = () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } };
+  const guard = setInterval(() => { if (!document.body.contains(bg)) { clearInterval(guard); stopStream(); busy = false; } }, 500);
+  const steps = n => h('div', { class: 'steps' }, ...['Datos', 'Consentimiento', 'Captura', 'Envío'].map((t, i) => h('span', { class: i === n ? 'on' : i < n ? 'done' : '' }, `${i + 1}. ${t}`)));
+  const close = () => { stopStream(); bg.remove(); };
+
+  function stepData() {
+    const f = {};
+    const field = (k, label, attrs = {}) => { f[k] = h('input', { autocomplete: 'off', value: data[k], ...attrs }); return [h('label', {}, label), f[k]]; };
+    const err = h('div', { class: 'err' });
+    body.replaceChildren(steps(0),
+      h('div', { class: 'muted' }, 'Datos del empleado. El nombre y el contacto se guardan cifrados.'),
+      ...field('name', 'Nombre completo', { maxlength: 120 }),
+      h('div', { class: 'row' }, h('div', {}, ...field('email', 'Correo (opcional)', { type: 'email', maxlength: 254 })), h('div', {}, ...field('phone', 'Teléfono (opcional)', { maxlength: 40 }))),
+      ...field('external_id', 'Id del empleado (opcional)', { maxlength: 64, placeholder: 'Se genera automáticamente' }),
+      h('div', { class: 'muted' }, 'Si esta persona también trabaja en otro local, escriba el mismo id que tiene allá para que el servidor la reconozca como la misma.'),
+      err, h('div', { class: 'row-ed end' }, h('button', { onclick: close }, 'Cancelar'), h('button', { class: 'primary', onclick: async () => {
+        for (const k of Object.keys(f)) data[k] = f[k].value.trim();
+        if (!data.name) { err.textContent = 'Escriba el nombre.'; return; }
+        try { policy = (await api('/api/employees')).consent; } catch (e) { err.textContent = e.message; return; }
+        stepConsent();
+      } }, 'Continuar')));
+    f.name.focus();
+  }
+
+  function stepConsent() {
+    const box = h('pre', { class: 'consent-text', tabindex: 0 }, policy.text);
+    const cb = h('input', { type: 'checkbox' });
+    const next = h('button', { class: 'primary', disabled: true, onclick: () => stepCapture() }, 'Aceptar y continuar');
+    cb.addEventListener('change', () => { next.disabled = !cb.checked; });
+    body.replaceChildren(steps(1),
+      h('div', { class: 'warnmsg' }, 'Esta pantalla debe leerla y aceptarla la propia persona, no el administrador por ella.'),
+      h('div', { class: 'muted' }, `Versión del texto: ${policy.policy_version}${policy.draft ? ' (BORRADOR, pendiente de revisión legal)' : ''}`),
+      box,
+      h('label', { class: 'check' }, cb, `Yo, ${data.name}, he leído este aviso y acepto el registro de mi rostro para el control de asistencia.`),
+      h('div', { class: 'row-ed end' }, h('button', { onclick: () => stepData() }, 'Atrás'), h('button', { onclick: close }, 'Cancelar'), next));
+  }
+
+  async function stepCapture() {
+    frames = [];
+    const video = h('video', { class: 'cap-video', autoplay: true, muted: true, playsinline: true });
+    const prompt = h('div', { class: 'cap-prompt' }, 'Preparando la cámara…');
+    const prog = h('div', { class: 'muted' });
+    const err = h('div', { class: 'err' }), out = h('div', {});
+    const dev = h('select', { 'aria-label': 'Cámara' });
+    let sysId = null, sysLast = null, sysTimer = 0;            // webcam que ya es cámara del sistema: se usan fotogramas de su flujo
+    const sysFrame = async () => {
+      const r = await fetch(`/api/cameras/${sysId}/snapshot?quality=main`, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('No se pudo leer la cámara del sistema');
+      const blob = await r.blob();
+      video.poster = URL.createObjectURL(blob);
+      return new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+    };
+    const start = h('button', { class: 'cap-start', disabled: true, 'aria-label': 'Iniciar captura' },
+      h('span', { class: 'cap-play' }, '▶'), h('span', { class: 'cap-hint' }, 'Haz clic para comenzar'));
+    const ringSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    ringSvg.setAttribute('viewBox', '0 0 100 100'); ringSvg.setAttribute('class', 'cap-ring');
+    ringSvg.innerHTML = `<circle class="trk" cx="50" cy="50" r="${RING_R}"/><circle class="bar" cx="50" cy="50" r="${RING_R}" stroke-dasharray="${RING_LEN}" stroke-dashoffset="${RING_LEN}"/>`;
+    const bar = ringSvg.querySelector('.bar');
+    const again = h('button', { hidden: true }, 'Repetir captura');
+    const send = h('button', { class: 'primary', hidden: true }, 'Registrar y enviar');
+    body.replaceChildren(steps(2),
+      h('div', { class: 'muted' }, 'Rostro centrado, con buena luz y sin gorra ni lentes oscuros. Las fotos no se guardan.'),
+      dev, h('div', { class: 'cap-wrap' }, h('div', { class: 'cap-circle' }, video), ringSvg, prompt, start), prog, err, out,
+      h('div', { class: 'row-ed end' }, h('button', { onclick: () => { stopStream(); stepConsent(); } }, 'Atrás'), h('button', { onclick: close }, 'Cancelar'), again, send));
+
+    async function open(deviceId) {
+      stopStream(); err.textContent = '';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        err.textContent = 'Este navegador bloquea la cámara en esta dirección. Abra CameraAI como http://localhost:… o use HTTPS.'; prompt.textContent = ''; return false;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      } catch (e) {
+        const m = { NotAllowedError: 'Permiso de cámara denegado. Permítalo en el navegador (y en Ajustes del sistema si es macOS) y vuelva a intentar.',
+          NotFoundError: 'No se encontró ninguna cámara web conectada.', NotReadableError: 'La cámara está en uso por otro programa o cámara del sistema. Ciérrela e intente de nuevo.' };
+        err.textContent = m[e.name] || `No se pudo abrir la cámara (${e.name}).`; prompt.textContent = ''; return false;
+      }
+      video.srcObject = stream;
+      return true;
+    }
+    async function fillDevices() {
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+      const cur = stream && stream.getVideoTracks()[0] ? stream.getVideoTracks()[0].getSettings().deviceId : '';
+      dev.replaceChildren(...cams.map((d, i) => h('option', { value: d.deviceId }, d.label || `Cámara ${i + 1}`)));
+      dev.selectedIndex = 0;
+      if (cur) dev.value = cur;
+    }
+    const sysCams = state.cameras.filter(c => c.kind === 'webcam');
+    const addSys = () => sysCams.forEach(c => dev.append(h('option', { value: 'sys:' + c.id }, `${c.name} (cámara del sistema)`)));
+    dev.addEventListener('change', async () => {
+      start.disabled = true; clearInterval(sysTimer); sysId = null; video.poster = '';
+      if (dev.value.startsWith('sys:')) {                       // en Windows/Linux la webcam admite un solo lector: no se abre con el navegador
+        stopStream(); sysId = +dev.value.slice(4); err.textContent = '';
+        try { sysLast = await sysFrame(); prompt.textContent = ''; start.disabled = false; sysTimer = setInterval(() => sysFrame().then(f => { sysLast = f; }).catch(() => {}), 700); }
+        catch (e) { err.textContent = e.message; }
+        return;
+      }
+      if (await open(dev.value)) { prompt.textContent = ''; start.disabled = false; }
+    });
+    if (await open('')) {
+      await fillDevices().catch(() => {});
+      addSys();
+      prompt.textContent = ''; start.disabled = false;
+    } else if (sysCams.length) { addSys(); err.textContent = ''; prompt.textContent = 'Elija la cámara del sistema en la lista.'; }
+
+    const snap = () => {
+      if (sysId) return sysLast;
+      const c = document.createElement('canvas');
+      const k = Math.min(1, 960 / (video.videoWidth || 960));
+      c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.88);
+    };
+    const total = CAPTURE_STEPS.reduce((a, [, n]) => a + n, 0);
+    const totalMs = CAPTURE_STEPS.length * CAPTURE_LEAD_MS + total * CAPTURE_GAP_MS;
+    let t0 = 0, raf = 0;
+    const setRing = f => { bar.setAttribute('stroke-dashoffset', String(RING_LEN * (1 - Math.min(1, Math.max(0, f))))); };
+    const tick = () => { setRing((performance.now() - t0) / totalMs); if (performance.now() - t0 < totalMs) raf = requestAnimationFrame(tick); };
+    start.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true; start.hidden = true; again.hidden = true; t0 = performance.now(); tick();
+      send.hidden = true; err.textContent = ''; out.replaceChildren(); frames = [];
+      for (const [text, n] of CAPTURE_STEPS) {
+        prompt.textContent = text; prompt.classList.add('on'); await new Promise(r => setTimeout(r, CAPTURE_LEAD_MS));
+        for (let i = 0; i < n; i++) {
+          if (!document.body.contains(bg)) { busy = false; cancelAnimationFrame(raf); return; }
+          frames.push(snap()); prog.textContent = `Capturando ${frames.length} de ${total}…`;
+          await new Promise(r => setTimeout(r, CAPTURE_GAP_MS));
+        }
+      }
+      cancelAnimationFrame(raf); setRing(1); prompt.textContent = 'Revisando la calidad…';
+      try {
+        const r = await api('/api/employees/check', { method: 'POST', body: { frames } });
+        const why = {}; r.rejected.forEach(x => { why[x.reason] = (why[x.reason] || 0) + 1; });
+        prompt.textContent = r.usable ? '✓ Captura lista' : 'Captura insuficiente';
+        prog.textContent = r.message;
+        out.replaceChildren(...(Object.keys(why).length ? [h('div', { class: 'muted' }, 'Descartadas: ' + Object.entries(why).map(([k, v]) => `${v} ${k}`).join(' · '))] : []));
+        send.hidden = !r.usable; again.hidden = false;
+      } catch (e) { err.textContent = e.message; again.hidden = false; }
+      busy = false; start.hidden = true;
+    });
+    again.addEventListener('click', () => { start.hidden = false; start.disabled = false; again.hidden = true; send.hidden = true; out.replaceChildren(); prog.textContent = ''; prompt.textContent = ''; prompt.classList.remove('on'); setRing(0); frames = []; });
+    send.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true; send.disabled = again.disabled = true; err.textContent = ''; prompt.textContent = 'Enviando…';
+      try {
+        const r = await api('/api/employees', { method: 'POST', body: { name: data.name, email: data.email, phone: data.phone, external_id: data.external_id || null,
+          consent_accepted: true, policy_version: policy.policy_version, frames } });
+        frames = []; stopStream(); stepDone(r);
+      } catch (e) { err.textContent = e.message; prompt.textContent = 'No se pudo registrar'; send.disabled = again.disabled = false; }
+      busy = false;
+    });
+  }
+
+  function stepDone(r) {
+    const e = r.employee;
+    body.replaceChildren(steps(3),
+      h('div', { class: r.warning ? 'warnmsg' : 'okmsg' }, r.warning ? `Registrado en el servidor, pero faltan vectores por enviar: ${r.warning}` : `Listo: ${e.name} quedó inscrito con ${e.faces} capturas buenas.`),
+      h('div', { class: 'muted' }, `Id: ${e.external_id} · consentimiento ${e.policy_version}. Las fotos ya se descartaron; solo se conservan los vectores, cifrados.`),
+      h('div', { class: 'row-ed end' }, h('button', { onclick: () => { close(); employeesView(); } }, 'Ver empleados'), h('button', { class: 'primary', onclick: () => { close(); employeeWizard(); } }, 'Agregar otro')));
+  }
+  stepData();
+}
+
 async function doctorView() {
   const body = h('pre', {}, 'Revisando…');
   modal('Diagnóstico del equipo', body);
@@ -1203,7 +1580,7 @@ function mainView() {
   layoutSel.value = state.layout;
   $app.replaceChildren(h('div', { class: 'shell' },
     h('header', {}, h('span', { class: 'brand' }, 'CameraAI · Servitecsa'), h('span', { class: 'site muted' }, state.siteName || ''), h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, state.user.username), h('button', { onclick: settingsView }, 'Configuración'),
+      h('span', { class: 'muted' }, state.user.username), ...(state.user.role === 'admin' ? [h('button', { onclick: employeesView }, 'Empleados')] : []), h('button', { onclick: settingsView }, 'Configuración'),
       h('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }); state.user = null; state.cells.forEach(c => c.stop()); render(); } }, 'Salir')),
     h('main', {}, h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, 'Vista:'), layoutSel,
       h('span', { class: 'muted hint' }, 'En rejilla se usa el stream secundario; al ampliar, el principal.')), h('div', { class: 'grid', id: 'grid' }))));

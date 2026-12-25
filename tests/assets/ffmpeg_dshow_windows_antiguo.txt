@@ -1,0 +1,7 @@
+[dshow @ 0000000002ee1e40] DirectShow video devices (some may be both video and audio devices)
+[dshow @ 0000000002ee1e40]  "USB2.0 HD UVC WebCam"
+[dshow @ 0000000002ee1e40]     Alternative name "@device_pnp_\\?\usb#vid_13d3&pid_5666#6&1b2c3d4&0&2#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
+[dshow @ 0000000002ee1e40] DirectShow audio devices
+[dshow @ 0000000002ee1e40]  "Microphone (Realtek High Definition Audio)"
+[dshow @ 0000000002ee1e40]     Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{9F8E7D6C}"
+dummy: Immediate exit requested
