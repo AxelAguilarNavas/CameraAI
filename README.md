@@ -1,67 +1,83 @@
 # CameraAI — Servitecsa
 
-Visor web local que **descubre** las cámaras de la red, muestra su **video y audio** en el navegador y cuenta **personas con IA local**. Estado: POC funcional (ver `TASKS.md`).
+Visor web **local** que descubre las cámaras de la red, muestra su video y audio en el navegador y añade
+**IA local** (sin nube): conteo de personas, zonas, mapa de calor, estimación opcional de edad y sexo y detección
+opcional de palabras en el audio. Pensado para las cámaras que ya tienen los clientes de Servitecsa
+(Hikvision y cualquier cámara ONVIF/RTSP): restaurantes, farmacias, gasolineras y MiPymes.
 
-## Instalación en macOS con icono en el Launchpad (recomendada)
+> Estado: **POC funcional** (ver `TASKS.md`). Probado con una Arenti O3 y con cámara simulada; Hikvision real, Linux,
+> Windows y Docker están sin probar.
 
+## Qué hace
+- **Descubre** cámaras en la red (ONVIF/WS-Discovery y escaneo) y las **audita** (solo lectura).
+- **Video y audio en vivo** por WebRTC, rejilla 1, 2×2, 3×2 y 3×3, pantalla completa, captura y PTZ (si la cámara lo tiene).
+- **Conteo de personas** (YOLOX + ONNX Runtime) con recuadros en la imagen.
+- **Configuración de zonas:** dibujar zonas de conteo o de exclusión, con color propio, y elegir qué medir en cada una
+  (personas, sexo, edad) y cada cuánto guardar su historial (10 s a 10 min), con desglose, gráfico y CSV.
+- **Mapa de calor** de presencia (15 min a 7 días).
+- **Edad y sexo aproximados** (opcional, apagado por defecto) y **palabras en el audio** (POC, opcional, apagado por defecto).
+
+## Instalación en macOS (Apple Silicon) con icono en el Launchpad
 ```bash
 git clone <URL-del-repositorio> CameraAI && cd CameraAI
-./instalar.command        # o doble clic en instalar.command
+./instalar.command          # o doble clic en instalar.command
 ```
-Crea el entorno Python, descarga go2rtc y los modelos (SHA-256 verificado) y crea **CameraAI.app** (con el logo y el nombre) en `~/Applications`: aparece en el Launchpad y en Spotlight. Al abrirla inicia el servidor en segundo plano (si no estaba) y abre `http://127.0.0.1:8080`. Requiere Apple Silicon, Python 3.10+ y ffmpeg (si falta y hay Homebrew, el instalador ofrece instalarlos). Es repetible: para **actualizar**, `git pull && ./instalar.command`. Para **detener**: `./packaging/detener.sh`. Para **quitar** el icono: `./desinstalar.command` (no borra sus datos). La app está firmada ad-hoc y se crea en la propia Mac, así que no muestra la advertencia de «desarrollador no identificado»; macOS pedirá el permiso de «Red local» al buscar cámaras. El icono se regenera con `python tools/make_icon.py` a partir de `packaging/logo.png`.
+El instalador crea el entorno Python, descarga go2rtc y los modelos (SHA-256 verificado) y crea **CameraAI.app**
+(con el logo y el nombre) en `~/Applications`, visible en el Launchpad y en Spotlight. Al abrirla inicia los
+servicios en segundo plano (si no estaban) y abre <http://127.0.0.1:8080>.
 
-## Instalación manual (macOS / Linux / Windows)
+- Requiere Python 3.10+ y ffmpeg; si falta alguno y hay Homebrew, el instalador ofrece instalarlo.
+- Es repetible: para **actualizar**, `git pull && ./instalar.command`.
+- **Detener:** `./packaging/detener.sh` · **Quitar el icono:** `./desinstalar.command` (no borra sus datos).
+- macOS pedirá el permiso de «Red local» al buscar cámaras; acéptelo.
+- Para que un agente de IA haga la instalación: `INSTALACION_AGENTE.md`.
 
+### Instalación manual (macOS / Linux / Windows)
 Requisitos: Python 3.10+, `ffmpeg` y `ffprobe` en el PATH.
-
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python tools/fetch_go2rtc.py        # descarga el gateway go2rtc para este sistema
-python tools/fetch_models.py        # descarga los modelos YOLOX (verifica SHA-256)
-python tools/fetch_models.py demografia   # opcional: edad/género aproximados (YuNet + age-gender, ver models/NOTICE.md)
-python -m cameraai doctor           # diagnóstico: hardware, red, herramientas
+python tools/fetch_go2rtc.py                # gateway go2rtc para este sistema
+python tools/fetch_models.py                # modelos YOLOX (SHA-256 verificado)
+python tools/fetch_models.py demografia     # opcional: edad y sexo aproximados
+python tools/fetch_models.py voz            # opcional: palabras en el audio (~40 MB)
+python -m cameraai doctor                   # diagnóstico: hardware, red, herramientas
+python -m cameraai run                      # abre http://127.0.0.1:8080
 ```
 
-## Uso
-
-```bash
-python -m cameraai run              # abre http://127.0.0.1:8080
-```
-
-1. La primera vez crea el usuario administrador en la página (contraseña de 10+ caracteres).
-2. **Buscar cámaras** → elija una → **Agregar** → escriba usuario y clave (solo lectura) → *Probar y guardar*.
-3. Haga clic en la cámara en la lista para verla. Controles: detener/reproducir, silencio y volumen, calidad principal/secundaria, captura, pantalla completa, rejilla (1, 2×2, 3×2, 3×3), **IA: conteo** y PTZ (solo si la cámara lo tiene).
-4. **Exportar informe** (en la ventana de búsqueda) genera un CSV sin claves, útil para reuniones de ventas.
-
-Zonas y mapa de calor: en el menú ⋯ de cada cámara, «Zonas de conteo» permite dibujar polígonos «Contar aquí» o «No contar aquí» (se mide por la posición de los pies; «No contar» tiene prioridad) y «Mapa de calor» superpone la presencia acumulada (15 min a 7 días). El botón (i) muestra el conteo por zona. Solo se guardan números por celda, nunca imágenes. Solo para cámaras fijas: si se mueve la cámara, hay que redibujar las zonas.
-
-**Configuración de zonas:** cada zona de conteo elige qué medir (personas siempre; sexo y edad opcionales y aproximados) y si guarda historial, con un deslizador de 10 s a 10 min. El panel (i) muestra el desglose en vivo, un gráfico por zona y un resumen del periodo (promedio, pico, mínimo, sexo × edad) y permite exportarlo a CSV. Los registros se conservan 14 días; son promedios de ocupación por categoría, sin datos por persona. Pase el cursor sobre cada opción del menú ⋯ para ver qué hace.
-
-**Palabras en el audio (POC, opcional):** detecta palabras mal sonantes (lista básica) o específicas en el audio en vivo, con reconocimiento local (Vosk, Apache-2.0). Instalar: `pip install vosk` y `python tools/fetch_models.py voz` (≈40 MB). Se activa por cámara en el panel (i) → «Palabras en el audio». No se graba audio ni se guarda lo que se dice: solo el evento (hora y palabra de la lista), 14 días, con exportación CSV. Requiere aviso y consentimiento según la ley local. Precisión limitada con ruido y micrófonos de cámara.
-
-Desarrollo: `python -m cameraai run --reload` reinicia el servidor y la IA al cambiar un `.py` de `cameraai/` (los archivos de `cameraai/web/` solo requieren recargar el navegador). No es para producción.
-
-Otros comandos: `python -m cameraai discover`, `python -m cameraai audit inventario.csv salida.csv` (auditoría por lotes, mismo motor), `python -m cameraai create-user NOMBRE`, `python tools/benchmark.py` (rendimiento de la IA en este equipo) y `python tools/fake_camera.py` (cámara RTSP simulada para pruebas sin hardware).
+## Primeros pasos
+1. La primera vez cree el usuario administrador (contraseña de 10+ caracteres).
+2. Pulse **Seleccionar cámara** → **+ Agregar** → **Buscar cámaras en la red**, elija una y escriba su usuario y clave
+   (de **solo lectura**; nunca `admin`) → *Probar y guardar*.
+3. Con el menú ⋯ de cada cámara: detener, audio, calidad, **IA: conteo**, **Configuración de zonas**, mapa de calor, captura y
+   pantalla completa (pase el cursor sobre cada opción para ver qué hace). El botón **(i)** abre el panel del agente de IA.
 
 ## Requisitos de la cámara
-- ONVIF y RTSP **activados** (muchas cámaras de consumo los traen apagados; ver su app) y un **usuario de solo lectura**.
-- Video H.264 (H.265 se transcodifica si hace falta). Audio AAC se convierte a Opus automáticamente.
+- ONVIF y RTSP **activados** (muchas cámaras de consumo los traen apagados) y un **usuario de solo lectura**.
+- Video H.264 (H.265 se transcodifica si hace falta). El audio AAC se convierte a Opus automáticamente.
 - La red no debe tener «aislamiento de clientes» (si lo tiene, nada podrá descubrirse).
 
-## Arquitectura
+## Privacidad y seguridad
+- Las credenciales de cámaras se cifran en reposo (Fernet) y **nunca** llegan al navegador.
+- La IA **no guarda video, imágenes ni audio** y **no hace reconocimiento facial**. Solo se guardan números.
+- **Edad y sexo** y **palabras en el audio** son opcionales, anónimos y están **apagados por defecto**; no guardan imágenes,
+  rostros ni transcripciones. Activarlos en un cliente exige aviso, base legal y consentimiento según su país.
+- Escucha solo en `127.0.0.1`. `--host 0.0.0.0` abre la app a la red local (no usa HTTPS). Las cámaras no deben exponerse a Internet.
 
+## Arquitectura
 ```
 Navegador ──▶ Backend FastAPI (login, registro cifrado, descubrimiento, PTZ) ──▶ go2rtc (solo 127.0.0.1) ◀── RTSP ── Cámaras
-                                                                                  └─▶ re-emisión RTSP local ──▶ Proceso de IA (YOLOX + ONNX Runtime)
+                                                                                  └─▶ re-emisión RTSP local ──▶ IA (YOLOX, edad/sexo) y voz (Vosk)
 ```
+Stack: Python 3.12, FastAPI, SQLite + Fernet, go2rtc, ffmpeg, ONNX Runtime y OpenCV; interfaz web sin dependencias (`cameraai/web`).
 
-- Las credenciales de cámaras se cifran en reposo (Fernet) y **nunca** llegan al navegador; go2rtc las recibe solo en memoria.
-- La IA es un proceso independiente que lee la copia local del stream secundario y publica solo contadores y cajas: **no guarda video, imágenes ni audio, y no hace reconocimiento facial.** Opcionalmente (apagado por defecto, por cámara) estima de forma aproximada y anónima el género y el rango de edad de cada persona; solo se guardan conteos agregados. Requiere aviso y consentimiento según la ley del país del cliente. Se activa desde el botón de información (i) de cada cámara.
-- Escucha solo en `127.0.0.1`. `--host 0.0.0.0` abre la app a la red local (no usa HTTPS).
-
-## Pruebas
+## Desarrollo y pruebas
 ```bash
-python -m pytest tests -q
+python -m pytest tests -q                   # pruebas automáticas
+./reiniciar.sh                              # reinicia el servidor con --reload (se actualiza al guardar un .py)
+python tools/fake_camera.py                 # cámara RTSP simulada, sin hardware
+python tools/benchmark.py                   # rendimiento de la IA en este equipo
+python -m cameraai discover | audit inventario.csv salida.csv | create-user NOMBRE
 ```
-Más contexto: `PLAN_VISOR_WEB.md` (plan y decisiones), `CLAUDE.md` (reglas del proyecto), `TASKS.md` (tablero).
+Más contexto: `PLAN_VISOR_WEB.md` (plan y decisiones), `CLAUDE.md` (reglas del proyecto), `TASKS.md` (tablero) y
+`models/NOTICE.md` (licencias de los modelos de terceros).

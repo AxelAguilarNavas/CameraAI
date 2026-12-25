@@ -1,17 +1,41 @@
-# Credenciales y datos de clientes: nunca versionar
+# ── Credenciales y datos de clientes: nunca versionar ──────────────────────
 inventario.csv
 inventario_*.csv
 !inventario_ejemplo.csv
+resultado*.csv
 *.env
 .env*
 secrets/
-resultado*.csv
-__pycache__/
-
-.venv/
-models/*.onnx
-tools/go2rtc/go2rtc*
+master.key
 *.db
 *.db-*
-master.key
+*.pem
+*.key
+
+# ── Entorno y binarios que se descargan al instalar ────────────────────────
+.venv/
+tools/go2rtc/go2rtc*
+models/*.onnx
 models/vosk-es/
+
+# ── Python ─────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+
+# ── macOS / editores ───────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.vscode/
+.idea/
+
+# ── Configuración local de Claude Code (no compartir) ──────────────────────
+.claude/settings.local.json
+
+# ── Vista previa generada del icono (se regenera con tools/make_icon.py) ────
+packaging/icon_preview.png
