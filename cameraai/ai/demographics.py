@@ -6,7 +6,7 @@ Modelos (ONNX Runtime, sin dependencias nuevas):
     con tools/ir_to_onnx_age_gender.py: edad y género de cada recorte de rostro de 62x62.
 
 Privacidad por diseño: NO identifica personas, NO genera ni guarda vectores/plantillas de rostro,
-NO guarda imágenes. Todo ocurre en memoria por fotograma; solo salen etiquetas ("Hombre", "25-34")
+NO guarda imágenes. Todo ocurre en memoria por fotograma; solo salen etiquetas ("Hombre", "21-40")
 y, en la base de datos, conteos agregados por rango. El uso en un cliente exige base legal, aviso y
 consentimiento según el país (ver CLAUDE.md y T-005).
 
@@ -28,7 +28,8 @@ AGE_GENDER_MODEL = "age_gender_retail_0013"
 MIN_FACE_PX = 24            # rostros más pequeños no se estiman (no son fiables)
 FACE_SCORE = 0.7
 GENDER_MIN_CONF = 0.65      # por debajo se informa "indeterminado"
-BUCKETS = ("<25", "25-34", "35-44", "45-54", "55+")
+BUCKETS = ("0-20", "21-40", "41-60", "61-80", "81-100")
+# El modelo se entrenó con adultos (~18-75 años): 0-20 y 81-100 son poco fiables (se informan igualmente).
 
 
 def available() -> bool:
@@ -36,14 +37,11 @@ def available() -> bool:
 
 
 def age_bucket(age: float) -> str:
-    if age < 25:
-        return BUCKETS[0]
-    if age < 35:
-        return BUCKETS[1]
-    if age < 45:
-        return BUCKETS[2]
-    if age < 55:
-        return BUCKETS[3]
+    """Rango fijo de 20 años; la edad se redondea al año (20,4 → 0-20; 20,6 → 21-40)."""
+    a = round(age)
+    for i, top in enumerate((20, 40, 60, 80)):
+        if a <= top:
+            return BUCKETS[i]
     return BUCKETS[4]
 
 
@@ -63,7 +61,7 @@ class DemographicsEstimator:
 
     def estimate(self, frame, persons):
         """persons: cajas [x1,y1,x2,y2,...] en píxeles. Devuelve una lista paralela:
-        {"g": "F"|"M"|"?", "gc": confianza, "a": "25-34", "ae": edad estimada} o None si no hay rostro fiable."""
+        {"g": "F"|"M"|"?", "gc": confianza, "a": "21-40", "ae": edad estimada} o None si no hay rostro fiable."""
         h, w = frame.shape[:2]
         with self.lock:
             self.det.setInputSize((w, h))
@@ -95,7 +93,7 @@ class DemographicsEstimator:
 
 
 def summarize(attrs):
-    """Conteos agregados: {"F": {"25-34": n}, "M": {...}, "?": n, "sin_rostro": n}. Sin datos por persona."""
+    """Conteos agregados: {"F": {"21-40": n}, "M": {...}, "?": n, "sin_rostro": n}. Sin datos por persona."""
     res = {"F": {}, "M": {}, "?": 0, "sin_rostro": 0}
     for a in attrs:
         if a is None:

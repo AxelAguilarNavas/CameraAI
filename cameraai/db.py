@@ -118,6 +118,16 @@ class Database:
             c.execute("ALTER TABLE ai_latest ADD COLUMN zone_counts TEXT NOT NULL DEFAULT '{}'")
         if "demo" not in cols("ai_latest"):
             c.execute("ALTER TABLE ai_latest ADD COLUMN demo TEXT NOT NULL DEFAULT '[]'")
+        if c.execute("PRAGMA user_version").fetchone()[0] < 1:   # v1: rangos de edad fijos de 20 años
+            # Los rangos antiguos (<25, 25-34…) no se pueden reconvertir: se descarta solo la parte de edad
+            # (age/cross) del historial por zona y el resumen por cámara; conteos y sexo se conservan.
+            for r in c.execute("SELECT id,data FROM zone_history WHERE data LIKE '%\"age\"%' OR data LIKE '%\"cross\"%'").fetchall():
+                d = json.loads(r["data"])
+                d.pop("age", None)
+                d.pop("cross", None)
+                c.execute("UPDATE zone_history SET data=? WHERE id=?", (json.dumps(d), r["id"]))
+            c.execute("DELETE FROM ai_demo_history")
+            c.execute("PRAGMA user_version=1")
 
     @contextmanager
     def _conn(self):

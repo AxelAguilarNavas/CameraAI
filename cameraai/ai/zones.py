@@ -114,7 +114,7 @@ def detail_of(zone, attrs):
 class ZoneRecorder:
     """Acumula muestras (≈ una por fotograma analizado) de cada zona y, cada `interval` segundos,
     produce un registro promediado con su desglose completo. Un registro es:
-      {"samples","window","avg","min","max","gender":{cat: promedio},"age":{...},"cross":{"F|25-34": ...}}
+      {"samples","window","avg","min","max","gender":{cat: promedio},"age":{...},"cross":{"F|21-40": ...}}
     Los promedios son personas presentes por muestra (ocupación media). Solo se incluyen las funciones
     activadas en la zona. No contiene datos por persona."""
 

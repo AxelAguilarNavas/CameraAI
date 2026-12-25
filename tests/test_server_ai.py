@@ -1,4 +1,5 @@
 import json
+import time
 
 import numpy as np
 import pytest
@@ -227,12 +228,12 @@ def test_demografia_solo_guarda_agregados(ctx):
     c, db, _ = ctx
     login(c)
     cid = add(c).json()["id"]
-    demo = [{"g": "M", "gc": 0.9, "a": "25-34", "ae": 29}, None]
+    demo = [{"g": "M", "gc": 0.9, "a": "21-40", "ae": 29}, None]
     db.ai_write(cid, 2, [[0, 0, .1, .1, .9], [.5, .5, .7, .9, .8]], 5.0, "yolox_nano", history=True,
-                demo=demo, demo_summary={"F": {}, "M": {"25-34": 1}, "?": 0, "sin_rostro": 1})
+                demo=demo, demo_summary={"F": {}, "M": {"21-40": 1}, "?": 0, "sin_rostro": 1})
     assert c.get(f"/api/cameras/{cid}/ai").json()["latest"]["demo"] == demo
     hist = c.get(f"/api/cameras/{cid}/ai/demographics").json()
-    assert hist[0]["resumen"]["M"] == {"25-34": 1} and set(hist[0]) == {"ts", "resumen"}
+    assert hist[0]["resumen"]["M"] == {"21-40": 1} and set(hist[0]) == {"ts", "resumen"}
     assert c.get("/api/cameras/9999/ai/demographics").status_code == 404
 
 
@@ -259,10 +260,10 @@ def test_migracion_agrega_columnas_a_bd_antigua(tmp_path):
 
 def test_edad_por_rangos_y_resumen_agregado():
     from cameraai.ai import demographics as d
-    assert [d.age_bucket(a) for a in (18, 24.9, 25, 34, 40, 50, 80)] == ["<25", "<25", "25-34", "25-34", "35-44", "45-54", "55+"]
-    res = d.summarize([{"g": "F", "gc": .9, "a": "25-34", "ae": 30}, {"g": "F", "gc": .9, "a": "25-34", "ae": 31},
-                       {"g": "?", "gc": .5, "a": "<25", "ae": 20}, None])
-    assert res == {"F": {"25-34": 2}, "M": {}, "?": 1, "sin_rostro": 1}
+    assert [d.age_bucket(a) for a in (5, 20.4, 20.6, 40, 41, 60, 61, 80, 95)] == ["0-20", "0-20", "21-40", "21-40", "41-60", "41-60", "61-80", "61-80", "81-100"]
+    res = d.summarize([{"g": "F", "gc": .9, "a": "21-40", "ae": 30}, {"g": "F", "gc": .9, "a": "21-40", "ae": 31},
+                       {"g": "?", "gc": .5, "a": "0-20", "ae": 20}, None])
+    assert res == {"F": {"21-40": 2}, "M": {}, "?": 1, "sin_rostro": 1}
     # el resumen no contiene datos individuales (ni confianza ni edad exacta)
     assert "ae" not in str(res) and "gc" not in str(res)
 
@@ -434,14 +435,14 @@ def test_registro_por_zona_promedia_y_da_desglose_completo():
     from cameraai.ai import zones as z
     rec = z.ZoneRecorder()
     zn = zona()
-    rec.sample(zn, [at("F", "25-34"), at("M", "35-44"), None], 0.0)      # 3 personas, una sin rostro
-    rec.sample(zn, [at("F", "25-34")], 5.0)                              # 1 persona
+    rec.sample(zn, [at("F", "21-40"), at("M", "41-60"), None], 0.0)      # 3 personas, una sin rostro
+    rec.sample(zn, [at("F", "21-40")], 5.0)                              # 1 persona
     assert not rec.due(zn, 9.9) and rec.due(zn, 10.0)
     r = rec.flush(zn, 10.0)
     assert (r["samples"], r["avg"], r["min"], r["max"], r["window"]) == (2, 2.0, 1, 3, 10.0)
     assert r["gender"] == {"F": 1.0, "M": 0.5, "sin_rostro": 0.5}
-    assert r["age"] == {"25-34": 1.0, "35-44": 0.5, "sin_rostro": 0.5}
-    assert r["cross"] == {"F|25-34": 1.0, "M|35-44": 0.5, "sin_rostro": 0.5}
+    assert r["age"] == {"21-40": 1.0, "41-60": 0.5, "sin_rostro": 0.5}
+    assert r["cross"] == {"F|21-40": 1.0, "M|41-60": 0.5, "sin_rostro": 0.5}
     assert rec.flush(zn, 11.0) is None                                   # tras volcar, empieza de cero
 
 
@@ -449,11 +450,11 @@ def test_registro_solo_incluye_las_funciones_activadas():
     from cameraai.ai import zones as z
     rec = z.ZoneRecorder()
     solo_sexo = zona(gender=True, age=False)
-    rec.sample(solo_sexo, [at("M", "25-34")], 0.0)
+    rec.sample(solo_sexo, [at("M", "21-40")], 0.0)
     r = rec.flush(solo_sexo, 10.0)
     assert "gender" in r and "age" not in r and "cross" not in r
     solo_n = zona(id=2, gender=False, age=False)
-    rec.sample(solo_n, [at("M", "25-34")], 0.0)
+    rec.sample(solo_n, [at("M", "21-40")], 0.0)
     assert set(rec.flush(solo_n, 10.0)) == {"samples", "window", "avg", "min", "max"}
 
 
@@ -533,7 +534,7 @@ def test_api_historial_de_zona_y_csv(ctx):
     cid = add(c).json()["id"]
     zid = c.put(f"/api/cameras/{cid}/zones", json={"zones": [{"name": "=Caja", "kind": "count", "points": CUADRO}]}).json()[0]["id"]
     base = {"samples": 10, "window": 10.0, "avg": 2.0, "min": 1, "max": 3,
-            "gender": {"F": 1.0, "M": 1.0}, "age": {"25-34": 2.0}, "cross": {"F|25-34": 1.0, "M|25-34": 1.0}}
+            "gender": {"F": 1.0, "M": 1.0}, "age": {"21-40": 2.0}, "cross": {"F|21-40": 1.0, "M|21-40": 1.0}}
     db.zone_history_add(cid, zid, "=Caja", 10, base)
     db.zone_history_add(cid, zid, "=Caja", 10, {**base, "avg": 4.0, "max": 5})
     h = c.get(f"/api/cameras/{cid}/zones/{zid}/history?minutes=60").json()
@@ -542,7 +543,7 @@ def test_api_historial_de_zona_y_csv(ctx):
     r = c.get(f"/api/cameras/{cid}/zones/{zid}/history.csv?minutes=60")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     lineas = r.text.strip().splitlines()
-    assert lineas[0].startswith("fecha_hora_utc,zona,intervalo_s,muestras") and "sexo_F" in lineas[0] and "sexo_edad_F|25-34" in lineas[0]
+    assert lineas[0].startswith("fecha_hora_utc,zona,intervalo_s,muestras") and "sexo_F" in lineas[0] and "sexo_edad_F|21-40" in lineas[0]
     assert len(lineas) == 3 and "'=Caja" in lineas[1] and "=Caja" not in lineas[1].replace("'=Caja", "")   # anti inyección de fórmulas
     assert c.get(f"/api/cameras/{cid}/zones/9999/history").status_code == 404
     assert c.get(f"/api/cameras/{cid}/zones/{zid}/history.csv").status_code == 200
@@ -575,10 +576,10 @@ def test_worker_registra_historial_por_zona_con_su_intervalo():
     lp = worker.CameraLoop(FakeDb(), None, 7, 5.0)
     lp.zones = [zona(id=3, gender=True, age=False, interval=10), {**zona(id=4), "kind": "ignore", "gender": False, "age": False, "store": False}]
     norm = [caja(.1, .1, .2, .5), caja(.2, .2, .3, .6)]                  # ambas con los pies dentro de la zona
-    detail = lp._zone_stats(norm, [at("F", "25-34"), at("M", "35-44")], 100.0)
+    detail = lp._zone_stats(norm, [at("F", "21-40"), at("M", "41-60")], 100.0)
     assert detail == {"3": {"gender": {"F": 1, "M": 1}}} and lp.db.hist == []
-    lp._zone_stats(norm, [at("F", "25-34"), None], 105.0)
-    lp._zone_stats(norm, [at("M", "25-34"), None], 110.0)                # cumple los 10 s
+    lp._zone_stats(norm, [at("F", "21-40"), None], 105.0)
+    lp._zone_stats(norm, [at("M", "21-40"), None], 110.0)                # cumple los 10 s
     (cam, zid, nombre, intervalo, rec), = lp.db.hist
     assert (cam, zid, nombre, intervalo) == (7, 3, "Caja", 10) and rec["samples"] == 3 and rec["avg"] == 2.0
     assert rec["gender"]["F"] == pytest.approx(0.667, abs=0.001) and "age" not in rec
@@ -658,3 +659,24 @@ def test_color_de_zona_se_guarda_y_valida(ctx):
     for malo in ("red", "#12345", "#gggggg", "javascript:1", "#12345678"):
         r = c.put(f"/api/cameras/{cid}/zones", json={"zones": [{"name": "X", "kind": "count", "points": CUADRO, "color": malo}]})
         assert r.status_code == 422
+
+
+def test_migracion_rangos_de_edad_descarta_solo_la_edad_antigua(tmp_path):
+    import sqlite3
+    path = tmp_path / "v.db"
+    db = Database(path, SecretBox())
+    cid = db.add_camera(name="c", ip="10.0.0.1", brand="x", created_at=time.time())
+    old = {"samples": 3, "window": 30, "avg": 2.0, "min": 1, "max": 3, "gender": {"F": 1.0, "M": 1.0},
+           "age": {"<25": 2.0}, "cross": {"F|<25": 1.0, "M|<25": 1.0}}
+    db.zone_history_add(cid, 1, "Z", 10, old, ts=time.time())
+    with sqlite3.connect(path) as c:                      # simula una base creada antes de los rangos fijos
+        c.execute("PRAGMA user_version=0")
+        c.execute("INSERT INTO ai_demo_history VALUES(?,?,?)", (cid, time.time(), "{}"))
+    db2 = Database(path, SecretBox())
+    d = db2.zone_history_get(cid, 1, 60)[0]["data"]
+    assert "age" not in d and "cross" not in d and d["gender"] == {"F": 1.0, "M": 1.0} and d["avg"] == 2.0
+    assert db2.ai_demo_history(cid, 60) == []
+    new = {"samples": 1, "window": 10, "avg": 1.0, "min": 1, "max": 1, "age": {"21-40": 1.0}}
+    db2.zone_history_add(cid, 1, "Z", 10, new, ts=time.time())
+    Database(path, SecretBox())              # segunda apertura: no vuelve a borrar
+    assert any("age" in r["data"] for r in Database(path, SecretBox()).zone_history_get(cid, 1, 60))
