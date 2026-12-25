@@ -680,3 +680,51 @@ def test_migracion_rangos_de_edad_descarta_solo_la_edad_antigua(tmp_path):
     db2.zone_history_add(cid, 1, "Z", 10, new, ts=time.time())
     Database(path, SecretBox())              # segunda apertura: no vuelve a borrar
     assert any("age" in r["data"] for r in Database(path, SecretBox()).zone_history_get(cid, 1, 60))
+
+
+def test_ajustes_requieren_sesion_y_tienen_valores_por_defecto(ctx):
+    c, db, gw = ctx
+    assert c.get("/api/settings").status_code == 401
+    assert c.put("/api/settings", json={"site_name": "x"}).status_code == 401
+    login(c)
+    assert c.get("/api/settings").json() == {"site_name": "", "server_host": "", "backup_minutes": 60}
+
+
+def test_ajustes_guardan_normalizan_y_auditan(ctx):
+    c, db, gw = ctx
+    login(c)
+    r = c.put("/api/settings", json={"site_name": "  Farmacia   Centro ", "server_host": " Eventos.Ejemplo.com:8443 ", "backup_minutes": 120})
+    assert r.status_code == 200
+    assert r.json() == {"site_name": "Farmacia Centro", "server_host": "eventos.ejemplo.com:8443", "backup_minutes": 120}
+    assert c.get("/api/settings").json() == r.json()
+    assert c.get("/api/state").json()["site_name"] == "Farmacia Centro"
+    # actualización parcial: lo no enviado se conserva
+    assert c.put("/api/settings", json={"backup_minutes": 5}).json()["site_name"] == "Farmacia Centro"
+    # vacío = sin servidor
+    assert c.put("/api/settings", json={"server_host": ""}).json()["server_host"] == ""
+    with db._conn() as con:
+        acts = [r["action"] for r in con.execute("SELECT action FROM audit")]
+    assert "ajustes" in acts
+
+
+@pytest.mark.parametrize("host", ["http://x.com", "10.0.0.256", "a b", "x@y.com", "host:99999", "host/ruta", "-a.com", "1.2.3"])
+def test_ajustes_rechazan_servidor_invalido(ctx, host):
+    c, db, gw = ctx
+    login(c)
+    assert c.put("/api/settings", json={"server_host": host}).status_code == 422
+    assert c.get("/api/settings").json()["server_host"] == ""
+
+
+@pytest.mark.parametrize("host,esperado", [("192.168.1.50", "192.168.1.50"), ("192.168.1.50:8443", "192.168.1.50:8443"),
+                                           ("[::1]:8443", "[::1]:8443"), ("eventos.ejemplo.com.", "eventos.ejemplo.com")])
+def test_ajustes_aceptan_ip_y_nombres(ctx, host, esperado):
+    c, db, gw = ctx
+    login(c)
+    assert c.put("/api/settings", json={"server_host": host}).json()["server_host"] == esperado
+
+
+@pytest.mark.parametrize("campo,valor", [("backup_minutes", 4), ("backup_minutes", 1441), ("backup_minutes", "abc"), ("site_name", "x" * 61)])
+def test_ajustes_rechazan_valores_fuera_de_rango(ctx, campo, valor):
+    c, db, gw = ctx
+    login(c)
+    assert c.put("/api/settings", json={campo: valor}).status_code == 422

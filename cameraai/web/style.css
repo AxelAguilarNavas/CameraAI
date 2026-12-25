@@ -171,3 +171,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:
 /* selector de color de zona */
 .zone-editor .swatch{width:18px;height:18px;padding:0;border-radius:99px;border:2px solid transparent;flex:none}
 .zone-editor .swatch.sel{border-color:#fff}
+
+header .site{font-size:13px;padding-left:10px;border-left:1px solid var(--line)}
+header .site:empty{display:none}
+.modal input[type=range]{flex:1;min-width:140px;padding:0;accent-color:var(--txt)}
+.okmsg{color:var(--ok,#3fb950);margin-top:10px;min-height:1.2em}
+.modal .row-ed{display:flex;gap:10px;align-items:center;margin:6px 0}
+.modal .ival{min-width:90px;color:var(--mut)}

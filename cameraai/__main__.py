@@ -54,12 +54,44 @@ def stop_tree(proc, grace=10.0):
         proc.kill()
 
 
+def open_browser_when_ready(host, port, timeout=60.0, opener=None, sleep=time.sleep):
+    """Abre el portal en el navegador cuando el servidor ya responde. Devuelve True si lo abrió.
+    Se desactiva con --no-browser o con CAMERAAI_NO_BROWSER=1 (lo usan el lanzador y las pruebas)."""
+    import socket
+    import webbrowser
+    opener = opener or webbrowser.open
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}/"
+    probe = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection((probe, port), timeout=1):
+                break
+        except OSError:
+            sleep(0.5)
+    else:
+        return False
+    try:
+        return bool(opener(url))
+    except Exception:
+        return False
+
+
+def start_browser_thread(a):
+    if getattr(a, "no_browser", False) or os.environ.get("CAMERAAI_NO_BROWSER") == "1":
+        return
+    import threading
+    threading.Thread(target=open_browser_when_ready, args=(a.host, a.port), daemon=True).start()
+
+
 def cmd_run_reload(a, poll=1.0):
     """Supervisor de desarrollo: ejecuta `run` en un subproceso y lo reinicia al cambiar el código."""
     root = Path(__file__).resolve().parent
     args = [sys.executable, "-m", "cameraai", "run", "--host", a.host, "--port", str(a.port), "--model", a.model]
     if a.no_ai:
         args.append("--no-ai")
+    args.append("--no-browser")                # el navegador se abre una sola vez, desde este supervisor
+    start_browser_thread(a)
     print("Modo --reload: se reiniciará al cambiar un .py de cameraai/ (Ctrl+C para salir).", flush=True)
     child = None
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))   # kill = Ctrl+C
@@ -95,6 +127,7 @@ def cmd_run(a):
 
     from .server import create_app
 
+    start_browser_thread(a)
     ai_proc = None
     if not a.no_ai:
         from .paths import model_path
@@ -124,6 +157,7 @@ def main():
     r.add_argument("--host", default="127.0.0.1")
     r.add_argument("--port", type=int, default=8080)
     r.add_argument("--no-ai", action="store_true")
+    r.add_argument("--no-browser", action="store_true", help="no abrir el navegador al iniciar")
     r.add_argument("--reload", action="store_true", help="solo desarrollo: reinicia al cambiar el código")
     r.add_argument("--model", default="nano", choices=["nano", "s"])
     sub.add_parser("doctor")

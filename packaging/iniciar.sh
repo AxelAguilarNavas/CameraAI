@@ -18,7 +18,7 @@ if ! up; then
     osascript -e "display dialog \"El puerto $PORT está ocupado por otro programa.\" buttons {\"OK\"} with icon stop" >/dev/null 2>&1
     exit 1
   fi
-  nohup .venv/bin/python -m cameraai run --port "$PORT" >> "$LOGDIR/cameraai.log" 2>&1 &
+  CAMERAAI_NO_BROWSER=1 nohup .venv/bin/python -m cameraai run --port "$PORT" >> "$LOGDIR/cameraai.log" 2>&1 &
   disown 2>/dev/null
   for _ in $(seq 1 60); do up && break; sleep 1; done
 fi

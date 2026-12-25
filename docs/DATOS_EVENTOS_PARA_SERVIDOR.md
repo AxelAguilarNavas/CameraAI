@@ -138,6 +138,10 @@ Retención local **14 días**. Puede haber varios eventos con la misma `ts` si e
 - **Palabras** (`kw_config`): lista de palabras y si usa la básica (opcional enviar; es configuración, no evento).
 
 ## 9. Propuesta de contrato de envío (NO implementado)
+> **Ya existe la configuración local** (T-041, tabla `settings`, `GET/PUT /api/settings`): `site_name` (nombre del local),
+> `server_host` (IP o nombre del servidor, con puerto opcional; vacío = no enviar) y `backup_minutes` (5–1440, por defecto 60).
+> Solo se guardan; el agente todavía **no envía** nada. `site_name` es un nombre legible, no un identificador único:
+> el servidor debe asignar su propio `site_id`.
 - Sobre: `{ "schema_version": 1, "site_id": "...", "agent_id": "...", "sent_at": <ts>, "events": [ ... ] }`.
 - Cada evento con `event_id` único e idempotente (p. ej. `agent_id:tabla:id`), `type`
   (`count`, `zone_history`, `heat_bucket`, `keyword`), `camera_id`, `ts` y el payload de las secciones 3–7.

@@ -61,4 +61,4 @@ fi
 [ "$SOLO_DETENER" = 1 ] && { echo "CameraAI detenido."; exit 0; }
 
 echo "Iniciando CameraAI en http://127.0.0.1:$PORT $MODO (Ctrl+C para detener)…"
-exec "$PY" -m cameraai run --port "$PORT" $MODO
+exec "$PY" -m cameraai run --port "$PORT" --no-browser $MODO     # script de desarrollo: no abre otra pestaña en cada reinicio

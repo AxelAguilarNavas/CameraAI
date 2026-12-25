@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS kw_events(
   id INTEGER PRIMARY KEY, camera_id INTEGER NOT NULL, ts REAL NOT NULL, word TEXT NOT NULL, cat TEXT NOT NULL, conf REAL);
 CREATE INDEX IF NOT EXISTS kw_events_idx ON kw_events(camera_id, ts);
 CREATE TABLE IF NOT EXISTS kw_status(camera_id INTEGER PRIMARY KEY, ts REAL NOT NULL, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, username TEXT, action TEXT NOT NULL,
   camera_id INTEGER, detail TEXT);
@@ -389,6 +390,18 @@ class Database:
     def heat_clear(self, cam_id: int):
         with self._conn() as c:
             c.execute("DELETE FROM ai_heat WHERE camera_id=?", (cam_id,))
+
+    # ---------------------------------------------------------------- ajustes de la instalación
+    def settings_get(self) -> dict:
+        from .settings import DEFAULTS
+        with self._conn() as c:
+            rows = {r["key"]: json.loads(r["value"]) for r in c.execute("SELECT key,value FROM settings")}
+        return {k: rows.get(k, v) for k, v in DEFAULTS.items()}
+
+    def settings_set(self, values: dict):
+        with self._conn() as c:
+            for k, v in values.items():
+                c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, json.dumps(v)))
 
     # ---------------------------------------------------------------- auditoría
     def log(self, username, action, camera_id=None, detail=""):

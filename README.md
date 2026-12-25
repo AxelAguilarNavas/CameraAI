@@ -42,7 +42,8 @@ python tools/fetch_models.py                # modelos YOLOX (SHA-256 verificado)
 python tools/fetch_models.py demografia     # opcional: edad y sexo aproximados
 python tools/fetch_models.py voz            # opcional: palabras en el audio (~40 MB)
 python -m cameraai doctor                   # diagnóstico: hardware, red, herramientas
-python -m cameraai run                      # abre http://127.0.0.1:8080
+python -m cameraai run                      # inicia y abre el portal http://127.0.0.1:8080 en el navegador
+python -m cameraai run --no-browser         # sin abrir el navegador (también: CAMERAAI_NO_BROWSER=1)
 ```
 
 ## Primeros pasos

@@ -1002,6 +1002,46 @@ async function discoverView() {
   } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); }
 }
 
+const BACKUP_STEPS = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];   // minutos entre envíos al servidor
+function fmtMinutes(m) {
+  if (m < 60) return `${m} min`;
+  const hh = Math.floor(m / 60), r = m % 60;
+  return r ? `${hh} h ${r} min` : `${hh} h`;
+}
+
+async function settingsView() {
+  const body = h('div', {}, h('div', { class: 'muted' }, 'Cargando…'));
+  const bg = modal('Configuración', body);
+  let cur;
+  try { cur = await api('/api/settings'); } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
+  const name = h('input', { maxlength: 60, placeholder: 'Ej.: Farmacia Centro', value: cur.site_name || '', autocomplete: 'off' });
+  const host = h('input', { maxlength: 300, placeholder: '192.168.1.50 o eventos.ejemplo.com:8443', value: cur.server_host || '', autocomplete: 'off', spellcheck: 'false' });
+  let idx = BACKUP_STEPS.reduce((best, v, i) => Math.abs(v - cur.backup_minutes) < Math.abs(BACKUP_STEPS[best] - cur.backup_minutes) ? i : best, 0);
+  const lab = h('span', { class: 'ival' }, `cada ${fmtMinutes(BACKUP_STEPS[idx])}`);
+  const rng = h('input', { type: 'range', min: 0, max: BACKUP_STEPS.length - 1, step: 1, value: idx, 'aria-label': 'Frecuencia de envío al servidor' });
+  rng.addEventListener('input', () => { idx = +rng.value; lab.textContent = `cada ${fmtMinutes(BACKUP_STEPS[idx])}`; });
+  const err = h('div', { class: 'err' }), ok = h('div', { class: 'okmsg' });
+  const save = h('button', { class: 'primary' }, 'Guardar');
+  body.replaceChildren(
+    h('label', {}, 'Nombre del local'), name,
+    h('label', {}, 'Servidor de eventos (IP o nombre, con puerto opcional)'), host,
+    h('div', { class: 'muted' }, 'Déjelo vacío para no enviar datos. Solo se enviarán resúmenes (conteos, historial por zona, mapa de calor y eventos de palabras); nunca imágenes ni audio.'),
+    h('label', {}, 'Frecuencia de envío al servidor'),
+    h('div', { class: 'row-ed' }, rng, lab),
+    h('div', { class: 'muted' }, 'Aviso: el envío al servidor aún no está activo. Por ahora esta configuración solo se guarda; los datos siguen únicamente en este equipo.'),
+    err, ok, save);
+  save.addEventListener('click', async () => {
+    err.textContent = ''; ok.textContent = ''; save.disabled = true;
+    try {
+      const r = await api('/api/settings', { method: 'PUT', body: { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx] } });
+      name.value = r.site_name; host.value = r.server_host;
+      state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;
+      ok.textContent = 'Guardado.';
+    } catch (e) { err.textContent = e.message; }
+    save.disabled = false;
+  });
+}
+
 async function doctorView() {
   const body = h('pre', {}, 'Revisando…');
   modal('Diagnóstico del equipo', body);
@@ -1013,20 +1053,21 @@ function mainView() {
     ...Object.keys(LAYOUTS).map(k => h('option', { value: k }, k === '1x1' ? 'Una cámara' : `Rejilla ${k}`)));
   layoutSel.value = state.layout;
   $app.replaceChildren(h('div', { class: 'shell' },
-    h('header', {}, h('span', { class: 'brand' }, 'CameraAI · Servitecsa'), h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, state.user.username), h('button', { onclick: doctorView }, 'Diagnóstico'),
+    h('header', {}, h('span', { class: 'brand' }, 'CameraAI · Servitecsa'), h('span', { class: 'site muted' }, state.siteName || ''), h('span', { class: 'spacer' }),
+      h('span', { class: 'muted' }, state.user.username), h('button', { onclick: settingsView }, 'Configuración'), h('button', { onclick: doctorView }, 'Diagnóstico'),
       h('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }); state.user = null; state.cells.forEach(c => c.stop()); render(); } }, 'Salir')),
     h('main', {}, h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, 'Vista:'), layoutSel,
       h('span', { class: 'muted hint' }, 'En rejilla se usa el stream secundario; al ampliar, el principal.')), h('div', { class: 'grid', id: 'grid' }))));
   buildGrid();
   loadCameras().then(buildGrid);
+  api('/api/settings').then(r => { state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name; }).catch(() => {});
 }
 
 function render() { if (!state.user) { authView(); } else { mainView(); } }
 
 async function boot() {
   const s = await api('/api/state');
-  state.user = s.user; state.setup = s.setup_needed;
+  state.user = s.user; state.setup = s.setup_needed; state.siteName = s.site_name || '';
   render();
 }
 boot();

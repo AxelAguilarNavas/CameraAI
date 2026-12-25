@@ -370,3 +370,13 @@ Mediciones en esta MacBook Pro M1 (16 GB), solo la IA (`tools/benchmark.py`; no 
 - **Distribución**: repositorio git (privado recomendado) + `instalar.command` repetible. No incluye `.venv`, modelos, go2rtc ni datos: se descargan/crean al instalar.
 - **Lanzador**: `~/Applications/CameraAI.app` (Info.plist con nombre «CameraAI», id `com.servitecsa.cameraai`, icono `packaging/CameraAI.icns`, permiso de red local, firma ad-hoc). Su ejecutable es un script con PATH fijo (incluye la carpeta de ffmpeg) que llama a `packaging/iniciar.sh`: si el servidor ya responde solo abre el navegador; si no, lo inicia con `nohup` (registro en `~/Library/Application Support/CameraAI/logs/cameraai.log`) y espera hasta 60 s.
 - **Límites**: Apple Silicon (go2rtc arm64); autosuficiente: si faltan, el instalador descarga `uv` (→ Python 3.12) y ffmpeg/ffprobe estáticos (GPL, uso interno) a `tools/bin/` con SHA-256 fijado, sin Homebrew; sin firma de desarrollador ni notarización (ver opción B/C de empaquetado autónomo, no implementada).
+
+## 20. Configuración de la instalación (T-041)
+- Botón **Configuración** en la cabecera (modal). Campos: **nombre del local** (≤ 60 caracteres, se muestra junto a la marca), **servidor de eventos** (IP v4/v6 o nombre de host con puerto opcional; se rechazan esquemas, rutas, usuarios y espacios; vacío = no enviar) y **frecuencia de envío** (slider por pasos: 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h; el servidor acepta cualquier valor entero entre 5 y 1440 min).
+- Almacenamiento: tabla `settings(key, value JSON)`; lógica y validación en `cameraai/settings.py`. API: `GET /api/settings` (con sesión) y `PUT /api/settings` (solo administrador; cambios parciales; cada cambio queda en la auditoría). El nombre del local también viaja en `/api/state`.
+- **Límite:** por ahora solo guarda la configuración. El envío real de eventos al servidor aún no existe; depende del servidor y del contrato descritos en `docs/DATOS_EVENTOS_PARA_SERVIDOR.md`. Los datos siguen únicamente en el equipo.
+
+### Apertura automática del portal
+- `python -m cameraai run` abre el portal en el navegador predeterminado cuando el servidor ya responde (espera hasta 60 s). Con `--reload` se abre **una sola vez** (desde el supervisor), no en cada reinicio por cambio de código.
+- Se desactiva con `--no-browser` o `CAMERAAI_NO_BROWSER=1`. El lanzador `CameraAI.app` ya abre el navegador por su cuenta (también cuando el servidor ya estaba en marcha), por lo que inicia el servidor con esa variable para no duplicar pestañas. `reiniciar.sh` (desarrollo) usa `--no-browser`.
+

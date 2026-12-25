@@ -170,3 +170,46 @@ def test_discover_clasifica_y_excluye_equipos_sin_video(onvif_server, monkeypatc
     assert [d["ip"] for d in r["devices"]] == ["127.0.0.1"] and r["devices"][0]["state"] == "onvif"
     monkeypatch.setattr(discovery, "ONVIF_PORTS", ())
     assert discovery.discover(networks=nets, ws=False)["devices"] == []     # abierto pero sin evidencia de cámara
+
+
+def test_abre_el_navegador_cuando_el_servidor_responde():
+    import socket
+    from cameraai.__main__ import open_browser_when_ready
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    abiertas = []
+    try:
+        assert open_browser_when_ready("127.0.0.1", port, timeout=3, opener=lambda u: abiertas.append(u) or True)
+        assert abiertas == [f"http://127.0.0.1:{port}/"]
+        abiertas.clear()                                   # 0.0.0.0 se abre como 127.0.0.1
+        assert open_browser_when_ready("0.0.0.0", port, timeout=3, opener=lambda u: abiertas.append(u) or True)
+        assert abiertas == [f"http://127.0.0.1:{port}/"]
+    finally:
+        srv.close()
+
+
+def test_no_abre_el_navegador_si_el_servidor_no_responde():
+    import socket
+    from cameraai.__main__ import open_browser_when_ready
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                                              # puerto libre: nadie escucha
+    abiertas = []
+    assert not open_browser_when_ready("127.0.0.1", port, timeout=0.6, opener=abiertas.append, sleep=lambda _: None)
+    assert abiertas == []
+
+
+def test_start_browser_thread_respeta_no_browser(monkeypatch):
+    import types
+    from cameraai import __main__ as m
+    lanzados = []
+    monkeypatch.setattr("threading.Thread", lambda **k: types.SimpleNamespace(start=lambda: lanzados.append(k)))
+    monkeypatch.delenv("CAMERAAI_NO_BROWSER", raising=False)
+    m.start_browser_thread(types.SimpleNamespace(host="127.0.0.1", port=8080, no_browser=True))
+    m.start_browser_thread(types.SimpleNamespace(host="127.0.0.1", port=8080, no_browser=False))
+    monkeypatch.setenv("CAMERAAI_NO_BROWSER", "1")
+    m.start_browser_thread(types.SimpleNamespace(host="127.0.0.1", port=8080, no_browser=False))
+    assert len(lanzados) == 1 and lanzados[0]["args"] == ("127.0.0.1", 8080)

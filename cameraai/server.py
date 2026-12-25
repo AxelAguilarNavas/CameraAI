@@ -67,6 +67,12 @@ class AiToggle(BaseModel):
     demographics: Optional[bool] = None       # estimación aproximada de edad/género (opt-in)
 
 
+class SettingsIn(BaseModel):
+    site_name: Optional[str] = Field(default=None, max_length=200)
+    server_host: Optional[str] = Field(default=None, max_length=300)
+    backup_minutes: Optional[int] = None
+
+
 class KeywordsIn(BaseModel):
     enabled: Optional[bool] = None
     profanity: Optional[bool] = None          # lista básica de palabras mal sonantes
@@ -193,7 +199,8 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
     def state(request: Request):
         user = db.session_user(request.cookies.get(COOKIE, ""))
         return {"setup_needed": db.user_count() == 0,
-                "user": {"username": user["username"], "role": user["role"]} if user else None}
+                "user": {"username": user["username"], "role": user["role"]} if user else None,
+                "site_name": db.settings_get()["site_name"] if user else ""}
 
     @app.post("/api/setup")
     def setup(c: Credentials, response: Response):
@@ -541,6 +548,31 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
     @app.get("/api/cameras/{cam_id}/ai/history")
     def ai_history(minutes: int = 60, cam=Depends(camera_dep), user=Depends(user_dep)):
         return db.ai_history(cam["id"], min(max(minutes, 1), 1440))
+
+    # ------------------------------------------------------------ ajustes de la instalación
+    @app.get("/api/settings")
+    def settings_get(user=Depends(user_dep)):
+        return db.settings_get()
+
+    @app.put("/api/settings")
+    def settings_put(t: SettingsIn, user=Depends(user_dep)):
+        from . import settings as st
+        if user["role"] != "admin":
+            raise HTTPException(403, "Solo un administrador puede cambiar los ajustes.")
+        new = {}
+        try:
+            if t.site_name is not None:
+                new["site_name"] = st.clean_site_name(t.site_name)
+            if t.server_host is not None:
+                new["server_host"] = st.clean_server_host(t.server_host)
+            if t.backup_minutes is not None:
+                new["backup_minutes"] = st.clean_backup_minutes(t.backup_minutes)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        if new:
+            db.settings_set(new)
+            db.log(user["username"], "ajustes", None, ", ".join(f"{k}={v}" for k, v in new.items()))
+        return db.settings_get()
 
     @app.get("/api/doctor")
     def doctor(user=Depends(user_dep)):
