@@ -22,6 +22,7 @@ from . import doctor as doctor_mod
 from . import discovery as discovery_mod
 from . import gateway as gw_mod
 from .db import Database
+from .ingest import Sender, http_request
 from .netutil import mask_url
 from .paths import web_dir
 from .ai import zones as zonelib
@@ -86,6 +87,10 @@ class SettingsIn(BaseModel):
     site_name: Optional[str] = Field(default=None, max_length=200)
     server_host: Optional[str] = Field(default=None, max_length=300)
     backup_minutes: Optional[int] = None
+    api_key: Optional[str] = Field(default=None, max_length=400)   # solo escritura: nunca se devuelve
+    clear_api_key: bool = False
+    server_https: Optional[bool] = None
+    send_keywords: Optional[bool] = None
 
 
 class KeywordsIn(BaseModel):
@@ -132,8 +137,11 @@ class DiscoverIn(BaseModel):
     ws: bool = True
 
 
-def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gateway=True) -> FastAPI:
+def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gateway=True, start_ingest=None,
+               ingest_poster=None) -> FastAPI:
     db = db or Database()
+    sender = Sender(db, poster=ingest_poster or http_request)
+    start_ingest = start_gateway if start_ingest is None else start_ingest
     gateway = gateway or gw_mod.Gateway(external=os.environ.get("CAMERAAI_EXTERNAL_GO2RTC") == "1")
     registered = set()
     reg_lock = Lock()
@@ -174,12 +182,16 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                     ensure_streams(cam["id"], force=True)
                 except Exception:
                     pass
+        if start_ingest:
+            sender.start()
         yield
+        if start_ingest:
+            sender.stop()
         if start_gateway:
             gateway.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.db, app.state.gateway = db, gateway
+    app.state.db, app.state.gateway, app.state.sender = db, gateway, sender
 
     # ------------------------------------------------------------ middleware
     @app.middleware("http")
@@ -618,16 +630,22 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
         return db.ai_history(cam["id"], min(max(minutes, 1), 1440))
 
     # ------------------------------------------------------------ ajustes de la instalación
+    def settings_public():
+        return {**db.settings_get(), "api_key_set": bool(db.api_key_get())}      # la API Key nunca se devuelve
+
     @app.get("/api/settings")
     def settings_get(user=Depends(user_dep)):
-        return db.settings_get()
+        return settings_public()
 
     @app.put("/api/settings")
     def settings_put(t: SettingsIn, user=Depends(user_dep)):
         from . import settings as st
         if user["role"] != "admin":
             raise HTTPException(403, "Solo un administrador puede cambiar los ajustes.")
-        new = {}
+        if t.api_key and t.clear_api_key:
+            raise HTTPException(422, "Indique una API Key nueva o quítela, no ambas cosas.")
+        before, key_before = db.settings_get(), db.api_key_get()
+        new, key = {}, None
         try:
             if t.site_name is not None:
                 new["site_name"] = st.clean_site_name(t.site_name)
@@ -635,12 +653,61 @@ def create_app(db: Database = None, gateway: gw_mod.Gateway = None, start_gatewa
                 new["server_host"] = st.clean_server_host(t.server_host)
             if t.backup_minutes is not None:
                 new["backup_minutes"] = st.clean_backup_minutes(t.backup_minutes)
+            if t.server_https is not None:
+                new["server_https"] = bool(t.server_https)
+            if t.send_keywords is not None:
+                new["send_keywords"] = bool(t.send_keywords)
+            if t.api_key:
+                key = st.clean_api_key(t.api_key)
         except ValueError as e:
             raise HTTPException(422, str(e))
         if new:
             db.settings_set(new)
-            db.log(user["username"], "ajustes", None, ", ".join(f"{k}={v}" for k, v in new.items()))
-        return db.settings_get()
+        if key:
+            db.api_key_set(key)
+        elif t.clear_api_key:
+            db.api_key_clear()
+        after, key_after = db.settings_get(), db.api_key_get()
+        detail = [f"{k}={v}" for k, v in new.items() if before.get(k) != v]
+        if key_after != key_before:
+            detail.append("api_key=" + ("configurada" if key_after else "quitada"))         # nunca el valor
+        if detail:
+            db.log(user["username"], "ajustes", None, ", ".join(detail))
+        # efectos sobre el emisor
+        if after["server_host"] != before["server_host"] or key_after != key_before:
+            sender.reset_cursors()                  # otro servidor o negocio: se reenvía lo retenido (se deduplica)
+        if after["send_keywords"] != before["send_keywords"]:
+            sender.keywords_changed(after["send_keywords"])
+        if after["server_host"] and key_after and (
+                after["server_host"] != before["server_host"] or key_after != key_before
+                or after["server_https"] != before["server_https"]):
+            sender.kick()
+        elif after["backup_minutes"] != before["backup_minutes"]:
+            sender.reschedule(after["backup_minutes"])
+        return settings_public()
+
+    # ------------------------------------------------------------ envío de eventos al servidor
+    @app.get("/api/ingest/status")
+    def ingest_status(user=Depends(user_dep)):
+        return sender.status()
+
+    @app.post("/api/ingest/test")
+    def ingest_test(user=Depends(user_dep)):
+        if user["role"] != "admin":
+            raise HTTPException(403, "Solo un administrador puede probar la conexión.")
+        res = sender.test()
+        db.log(user["username"], "ingesta_prueba", None, "ok" if res["ok"] else "falló")
+        return res
+
+    @app.post("/api/ingest/send-now")
+    def ingest_send_now(user=Depends(user_dep)):
+        if user["role"] != "admin":
+            raise HTTPException(403, "Solo un administrador puede forzar el envío.")
+        if not sender.config()["configured"]:
+            raise HTTPException(409, "Configure primero la dirección del servidor y la API Key.")
+        sender.send_now()
+        db.log(user["username"], "ingesta_enviar_ahora")
+        return {"queued": True}
 
     @app.get("/api/doctor")
     def doctor(user=Depends(user_dep)):

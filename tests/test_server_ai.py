@@ -687,7 +687,8 @@ def test_ajustes_requieren_sesion_y_tienen_valores_por_defecto(ctx):
     assert c.get("/api/settings").status_code == 401
     assert c.put("/api/settings", json={"site_name": "x"}).status_code == 401
     login(c)
-    assert c.get("/api/settings").json() == {"site_name": "", "server_host": "", "backup_minutes": 60}
+    assert c.get("/api/settings").json() == {"site_name": "", "server_host": "", "backup_minutes": 60, "server_https": True,
+                                             "send_keywords": False, "api_key_set": False}
 
 
 def test_ajustes_guardan_normalizan_y_auditan(ctx):
@@ -695,7 +696,8 @@ def test_ajustes_guardan_normalizan_y_auditan(ctx):
     login(c)
     r = c.put("/api/settings", json={"site_name": "  Farmacia   Centro ", "server_host": " Eventos.Ejemplo.com:8443 ", "backup_minutes": 120})
     assert r.status_code == 200
-    assert r.json() == {"site_name": "Farmacia Centro", "server_host": "eventos.ejemplo.com:8443", "backup_minutes": 120}
+    assert r.json()["site_name"] == "Farmacia Centro" and r.json()["server_host"] == "eventos.ejemplo.com:8443"
+    assert r.json()["backup_minutes"] == 120
     assert c.get("/api/settings").json() == r.json()
     assert c.get("/api/state").json()["site_name"] == "Farmacia Centro"
     # actualización parcial: lo no enviado se conserva

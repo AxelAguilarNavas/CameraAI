@@ -375,7 +375,7 @@ Mediciones en esta MacBook Pro M1 (16 GB), solo la IA (`tools/benchmark.py`; no 
 - Botón **Configuración** en la cabecera (modal). Campos: **nombre del local** (≤ 60 caracteres, se muestra junto a la marca), **servidor de eventos** (IP v4/v6 o nombre de host con puerto opcional; se rechazan esquemas, rutas, usuarios y espacios; vacío = no enviar) y **frecuencia de envío** (slider por pasos: 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h; el servidor acepta cualquier valor entero entre 5 y 1440 min).
 - Almacenamiento: tabla `settings(key, value JSON)`; lógica y validación en `cameraai/settings.py`. API: `GET /api/settings` (con sesión) y `PUT /api/settings` (solo administrador; cambios parciales; cada cambio queda en la auditoría). El nombre del local también viaja en `/api/state`.
 - El **Diagnóstico del equipo** (`GET /api/doctor`) ya no es un botón de la cabecera: se abre desde el botón «Ver diagnóstico» al pie de la ventana Configuración.
-- **Límite:** por ahora solo guarda la configuración. El envío real de eventos al servidor aún no existe; depende del servidor y del contrato descritos en `docs/DATOS_EVENTOS_PARA_SERVIDOR.md`. Los datos siguen únicamente en el equipo.
+- El envío al servidor lo implementa T-043 (§22). Sin servidor y API Key configurados, los datos siguen únicamente en el equipo.
 
 ### Apertura automática del portal
 - `python -m cameraai run` abre el portal en el navegador predeterminado cuando el servidor ya responde (espera hasta 60 s). Con `--reload` se abre **una sola vez** (desde el supervisor), no en cada reinicio por cambio de código.
@@ -386,3 +386,8 @@ Mediciones en esta MacBook Pro M1 (16 GB), solo la IA (`tools/benchmark.py`; no 
 - `PUT /api/cameras/{id}`: cambios parciales. Si solo cambia el nombre se guarda sin tocar la cámara; si cambia IP, marca, tipo, puertos, credenciales o URL RTSP se vuelve a probar (mismas validaciones anti-SSRF y de duplicados que el alta, excluyendo la propia cámara), se actualizan sus datos y se rehacen sus streams en el gateway. Veredicto ROJO exige «Guardar aunque no responda». Cada edición queda en la auditoría (`camara_editada`, solo nombres de campos).
 - El zonas, historial y ajustes de IA de la cámara se conservan (mismo `id`).
 
+## 22. Envío de eventos al servidor (T-043)
+- Contrato del equipo del servidor (`schema_version 1`, `POST /v1/ingest`, Bearer). Detalle, decisiones y límites en `docs/ENVIO_AL_SERVIDOR.md`.
+- Configuración en la ventana Configuración: servidor, HTTPS, API Key (cifrada, solo escritura), frecuencia, palabras (opt-in con confirmación) y estado con «Probar conexión» y «Enviar ahora».
+- Decisión: sin cola duplicada; cursores persistentes sobre las tablas existentes. Solo avanza un cursor con `accepted`/`duplicate`/rechazo de validación.
+- Riesgo abierto: la interpretación del 400 en «Probar conexión» y los límites reales se verifican con el servidor real.

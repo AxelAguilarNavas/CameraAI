@@ -1,13 +1,16 @@
-"""Ajustes de la instalación: nombre del local, servidor receptor de eventos e intervalo de envío.
+"""Ajustes de la instalación: nombre del local, servidor receptor de eventos (IP/nombre, API Key, HTTPS)
+e intervalo de envío. El envío en sí lo hace `cameraai/ingest.py`.
 
-Solo se valida y se guarda la configuración; el envío de eventos al servidor aún no está implementado.
+La API Key es un secreto: se guarda cifrada (Fernet) y NUNCA se devuelve al navegador ni se registra.
 """
 import ipaddress
 import re
 
 SITE_NAME_MAX = 60
 BACKUP_MIN, BACKUP_MAX, BACKUP_DEFAULT = 5, 1440, 60       # minutos entre envíos
-DEFAULTS = {"site_name": "", "server_host": "", "backup_minutes": BACKUP_DEFAULT}
+DEFAULTS = {"site_name": "", "server_host": "", "backup_minutes": BACKUP_DEFAULT,
+            "server_https": True,            # HTTPS por defecto; HTTP solo para pruebas en red local
+            "send_keywords": False}          # eventos de palabras en audio: solo con autorización expresa del cliente
 
 _LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 
@@ -63,6 +66,14 @@ def clean_server_host(v: str) -> str:
         if len(host) > 253 or not all(_LABEL.match(p) for p in host.split(".")):
             raise bad
     return host + (f":{int(port)}" if port else "")
+
+
+def clean_api_key(v: str) -> str:
+    """Token Bearer del agente: ASCII visible sin espacios (seguro como valor de cabecera HTTP)."""
+    v = str(v).strip()
+    if not re.fullmatch(r"[\x21-\x7e]{8,300}", v):
+        raise ValueError("API Key no válida: use el texto completo que muestra el portal del servidor (8 a 300 caracteres, sin espacios).")
+    return v
 
 
 def clean_backup_minutes(v) -> int:

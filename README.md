@@ -15,6 +15,7 @@ opcional de palabras en el audio. Pensado para las cámaras que ya tienen los cl
 - **Configuración de zonas:** dibujar zonas de conteo o de exclusión, con color propio, y elegir qué medir en cada una
   (personas, sexo, edad) y cada cuánto guardar su historial (10 s a 10 min), con desglose, gráfico y CSV.
 - **Mapa de calor** de presencia (15 min a 7 días).
+- **Envío de resúmenes a CameraAI Server** (opcional): servidor y API Key en Configuración; solo conteos, historial por zona, mapa de calor y, si se autoriza, palabras; nunca imágenes ni audio (`docs/ENVIO_AL_SERVIDOR.md`).
 - **Edad y sexo aproximados** (opcional, apagado por defecto) y **palabras en el audio** (POC, opcional, apagado por defecto).
 
 ## Instalación en macOS (Apple Silicon) con icono en el Launchpad

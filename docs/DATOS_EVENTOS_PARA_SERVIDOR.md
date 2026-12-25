@@ -137,10 +137,12 @@ Retención local **14 días**. Puede haber varios eventos con la misma `ts` si e
   Máx. 20 zonas por cámara.
 - **Palabras** (`kw_config`): lista de palabras y si usa la básica (opcional enviar; es configuración, no evento).
 
-## 9. Propuesta de contrato de envío (NO implementado)
-> **Ya existe la configuración local** (T-041, tabla `settings`, `GET/PUT /api/settings`): `site_name` (nombre del local),
-> `server_host` (IP o nombre del servidor, con puerto opcional; vacío = no enviar) y `backup_minutes` (5–1440, por defecto 60).
-> Solo se guardan; el agente todavía **no envía** nada. `site_name` es un nombre legible, no un identificador único:
+## 9. Contrato de envío (IMPLEMENTADO en el agente, T-043)
+> El agente ya envía según el contrato `schema_version = 1` del servidor; detalle en `docs/ENVIO_AL_SERVIDOR.md`.
+> Configuración local (`settings`, `GET/PUT /api/settings`): `site_name`, `server_host` (IP o nombre, puerto opcional; vacío = no enviar),
+> `server_https`, `backup_minutes` (5–1440), `send_keywords` (apagado por defecto) y la API Key (cifrada, nunca expuesta).
+> Las zonas con edad llevan `age_scheme: "20y-v1"`.
+> Lo que sigue es la propuesta original, conservada como referencia; manda el contrato del servidor. `site_name` es un nombre legible, no un identificador único:
 > el servidor debe asignar su propio `site_id`.
 - Sobre: `{ "schema_version": 1, "site_id": "...", "agent_id": "...", "sent_at": <ts>, "events": [ ... ] }`.
 - Cada evento con `event_id` único e idempotente (p. ej. `agent_id:tabla:id`), `type`

@@ -56,6 +56,7 @@ Atomicidad, reutilización, seguridad y verificación con evidencia — ver
   y se descarta; NO se guarda audio ni transcripción (la base solo guarda evento: hora, palabra de la lista,
   categoría). No identifica a quien habla. Activarlo exige aviso, base legal y consentimiento según el país
   (grabación/interceptación de conversaciones, privacidad laboral; T-005 abierta). La UI pide confirmación.
+- **Envío al servidor (T-043)**: solo agregados anónimos (conteos, historial por zona, mapa de calor); nunca imágenes, audio ni texto libre. La API Key es un secreto (cifrada, nunca en repo, logs, UI ni chat). Las palabras detectadas solo se envían si el cliente lo autorizó (interruptor apagado por defecto, con confirmación). HTTPS por defecto. Ver `docs/ENVIO_AL_SERVIDOR.md`.
 - **Sin firmware modificado** en cámaras de clientes.
 - **Audio**: solo en vivo; nunca se graba ni se guarda. La IA no guarda video ni imágenes.
 - **Descubrimiento**: solo en redes privadas propias y con autorización de TI del cliente.

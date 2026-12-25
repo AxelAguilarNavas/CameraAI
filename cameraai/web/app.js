@@ -1033,6 +1033,48 @@ function fmtMinutes(m) {
   return r ? `${hh} h ${r} min` : `${hh} h`;
 }
 
+function ago(ts) {
+  if (!ts) return '—';
+  const d = Math.max(0, Date.now() / 1000 - ts);
+  if (d < 60) return 'hace unos segundos';
+  if (d < 3600) return `hace ${Math.round(d / 60)} min`;
+  if (d < 86400) return `hace ${Math.round(d / 3600)} h`;
+  return `hace ${Math.round(d / 86400)} d`;
+}
+const INGEST_STATE = { inactivo: ['Inactivo', 'Falta la dirección del servidor o la API Key.'], ok: ['Conectado', ''], error: ['Con error', ''], enviando: ['Enviando…', ''] };
+
+// Interruptor con etiqueta que se vuelve a pintar al cambiar; onChange(valor) puede devolver false para cancelar.
+function toggle(initial, label, help, onChange) {
+  const cb = h('input', { type: 'checkbox' }); cb.checked = initial;
+  const node = h('span', {}, tg(cb, label, help));
+  cb.addEventListener('change', () => {
+    if (onChange && onChange(cb.checked) === false) { cb.checked = !cb.checked; return; }
+    node.replaceChildren(tg(cb, label, help));
+  });
+  return { node, cb };
+}
+
+function ingestStatusView(st) {
+  const [name, hint] = INGEST_STATE[st.state] || ['—', ''];
+  const row = (k, v, cls) => h('div', { class: 'kv' }, h('span', {}, k), h('span', { class: cls || '' }, v));
+  const kids = [row('Estado', name, 'st-' + st.state)];
+  if (hint) kids.push(h('div', { class: 'muted' }, hint));
+  if (st.configured) {
+    kids.push(row('Último envío correcto', ago(st.last_success)), row('Eventos pendientes', String(st.pending)),
+      row('Enviados · duplicados · rechazados', `${st.sent} · ${st.duplicates} · ${st.rejected}`));
+    if (st.state !== 'enviando' && st.next_attempt && st.state !== 'inactivo') {
+      const s = Math.round(st.next_attempt - Date.now() / 1000);
+      kids.push(row('Próximo envío', s <= 5 ? 'en unos segundos' : `en ${fmtMinutes(Math.max(1, Math.round(s / 60)))}`));
+    }
+  }
+  if (st.last_error) kids.push(h('div', { class: 'err' }, st.last_error));
+  if ((st.last_rejected || []).length) {
+    kids.push(h('div', { class: 'muted' }, 'Eventos rechazados por el servidor (error de formato; avise a soporte):'),
+      ...st.last_rejected.map(r => h('div', { class: 'muted mono' }, `${r.type} · ${r.reason}`)));
+  }
+  return kids;
+}
+
 async function settingsView() {
   const body = h('div', {}, h('div', { class: 'muted' }, 'Cargando…'));
   const bg = modal('Configuración', body);
@@ -1040,34 +1082,85 @@ async function settingsView() {
   try { cur = await api('/api/settings'); } catch (e) { body.replaceChildren(h('div', { class: 'err' }, e.message)); return; }
   const name = h('input', { maxlength: 60, placeholder: 'Ej.: Farmacia Centro', value: cur.site_name || '', autocomplete: 'off' });
   const host = h('input', { maxlength: 300, placeholder: '192.168.1.50 o eventos.ejemplo.com:8443', value: cur.server_host || '', autocomplete: 'off', spellcheck: 'false' });
+  const key = h('input', { type: 'password', maxlength: 400, autocomplete: 'new-password', spellcheck: 'false',
+    placeholder: cur.api_key_set ? '•••••••• (configurada; déjela vacía para conservarla)' : 'Pegue aquí la API Key que genera el portal del servidor' });
+  let clearKey = false, keyIsSet = cur.api_key_set;
+  const keyNote = h('div', { class: 'muted' });
+  const keyBtn = h('button', { type: 'button', class: 'danger', title: 'Quita la API Key guardada: se dejará de enviar', onclick: () => {
+    clearKey = true; key.value = ''; key.placeholder = 'Se quitará al guardar'; keyBtn.hidden = true; } }, ...withIcon('trash', 'Quitar'));
+  keyBtn.hidden = !cur.api_key_set;
+  const https = toggle(cur.server_https, 'Usar HTTPS', 'Conexión cifrada con el servidor (recomendado). Apáguelo solo para pruebas en una red local de confianza.',
+    v => (v || confirm('Sin HTTPS la API Key y los datos viajan sin cifrar.\n\nÚselo solo en una red local de confianza. ¿Continuar?')));
+  const kw = toggle(cur.send_keywords, 'Enviar eventos de palabras detectadas', 'Envía al servidor solo la palabra, su categoría y la hora (nunca audio ni frases). Solo desde que se activa.',
+    v => (!v || confirm('Las palabras detectadas en el audio son un dato SENSIBLE.\n\nActívelo solo si el cliente lo autorizó y avisó a sus visitantes según la normativa local. Solo se envía la palabra, su categoría y la hora; nunca el audio. ¿Confirma que cuenta con esa autorización?')));
   let idx = BACKUP_STEPS.reduce((best, v, i) => Math.abs(v - cur.backup_minutes) < Math.abs(BACKUP_STEPS[best] - cur.backup_minutes) ? i : best, 0);
   const lab = h('span', { class: 'ival' }, `cada ${fmtMinutes(BACKUP_STEPS[idx])}`);
   const rng = h('input', { type: 'range', min: 0, max: BACKUP_STEPS.length - 1, step: 1, value: idx, 'aria-label': 'Frecuencia de envío al servidor' });
   rng.addEventListener('input', () => { idx = +rng.value; lab.textContent = `cada ${fmtMinutes(BACKUP_STEPS[idx])}`; });
   const err = h('div', { class: 'err' }), ok = h('div', { class: 'okmsg' });
+  const stBox = h('div', { class: 'ingest-status' });
+  const testBox = h('div', { class: 'ingest-test' });
   const save = h('button', { class: 'primary' }, 'Guardar');
+  const btnTest = h('button', { type: 'button' }, 'Probar conexión');
+  const btnNow = h('button', { type: 'button' }, 'Enviar ahora');
+
+  const paint = async () => {
+    try { stBox.replaceChildren(...ingestStatusView(await api('/api/ingest/status'))); } catch (_) { /* sesión vencida u otro error: se ignora */ }
+  };
+  const timer = setInterval(() => { if (!document.body.contains(bg)) clearInterval(timer); else paint(); }, 3000);
+
+  async function persist() {            // guarda y devuelve los valores vigentes; la API Key solo viaja si se escribió o se quitó
+    const bodyJson = { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx], server_https: https.cb.checked, send_keywords: kw.cb.checked };
+    if (key.value.trim()) bodyJson.api_key = key.value.trim(); else if (clearKey) bodyJson.clear_api_key = true;
+    const r = await api('/api/settings', { method: 'PUT', body: bodyJson });
+    name.value = r.site_name; host.value = r.server_host; key.value = ''; clearKey = false; keyIsSet = r.api_key_set;
+    key.placeholder = r.api_key_set ? '•••••••• (configurada; déjela vacía para conservarla)' : 'Pegue aquí la API Key que genera el portal del servidor';
+    keyBtn.hidden = !r.api_key_set;
+    state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;
+    return r;
+  }
+  const guard = fn => async () => {
+    err.textContent = ''; ok.textContent = ''; testBox.replaceChildren();
+    [save, btnTest, btnNow].forEach(b => { b.disabled = true; });
+    try { await fn(); } catch (e) { err.textContent = e.message; }
+    [save, btnTest, btnNow].forEach(b => { b.disabled = false; });
+    paint();
+  };
+  save.addEventListener('click', guard(async () => { await persist(); ok.textContent = 'Guardado.'; }));
+  btnTest.addEventListener('click', guard(async () => {
+    await persist();
+    btnTest.textContent = 'Probando…';
+    try {
+      const r = await api('/api/ingest/test', { method: 'POST' });
+      testBox.replaceChildren(h('div', { class: r.ok ? 'okmsg' : 'err' }, r.message),
+        ...(r.steps || []).map(s => h('div', { class: 'muted' }, `${s.ok ? '✓' : '✗'} ${s.name}: ${s.detail}`)));
+    } finally { btnTest.textContent = 'Probar conexión'; }
+  }));
+  btnNow.addEventListener('click', guard(async () => {
+    await persist();
+    await api('/api/ingest/send-now', { method: 'POST' });
+    ok.textContent = 'Envío solicitado; el estado se actualiza en unos segundos.';
+  }));
+
   body.replaceChildren(
     h('label', {}, 'Nombre del local'), name,
-    h('label', {}, 'Servidor de eventos (IP o nombre, con puerto opcional)'), host,
-    h('div', { class: 'muted' }, 'Déjelo vacío para no enviar datos. Solo se enviarán resúmenes (conteos, historial por zona, mapa de calor y eventos de palabras); nunca imágenes ni audio.'),
+    h('div', { class: 'set-sep' }),
+    h('h3', {}, 'Envío de datos al servidor'),
+    h('div', { class: 'muted' }, 'Se envían solo resúmenes (conteos, historial por zona, mapa de calor y, si lo autoriza, palabras detectadas); nunca imágenes ni audio. Déjelo vacío para no enviar nada.'),
+    h('label', {}, 'Servidor de eventos (IP o nombre, con puerto opcional)'), h('div', { class: 'row-ed' }, host, https.node),
+    h('label', {}, 'API Key'), h('div', { class: 'row-ed' }, key, keyBtn), keyNote,
     h('label', {}, 'Frecuencia de envío al servidor'),
     h('div', { class: 'row-ed' }, rng, lab),
-    h('div', { class: 'muted' }, 'Aviso: el envío al servidor aún no está activo. Por ahora esta configuración solo se guarda; los datos siguen únicamente en este equipo.'),
-    err, ok, save,
+    h('div', { class: 'row-ed' }, kw.node),
+    h('div', { class: 'set-sep' }),
+    stBox,
+    h('div', { class: 'row-ed' }, btnTest, btnNow),
+    testBox, err, ok, save,
     h('div', { class: 'set-sep' }),
     h('div', { class: 'kv' }, h('div', {}, h('div', {}, 'Diagnóstico del equipo'),
       h('div', { class: 'muted' }, 'Revisa el sistema, la IA, ffmpeg, go2rtc, la red y los puertos libres.')),
       h('button', { onclick: doctorView }, 'Ver diagnóstico')));
-  save.addEventListener('click', async () => {
-    err.textContent = ''; ok.textContent = ''; save.disabled = true;
-    try {
-      const r = await api('/api/settings', { method: 'PUT', body: { site_name: name.value, server_host: host.value, backup_minutes: BACKUP_STEPS[idx] } });
-      name.value = r.site_name; host.value = r.server_host;
-      state.siteName = r.site_name; const b = document.querySelector('header .site'); if (b) b.textContent = r.site_name;
-      ok.textContent = 'Guardado.';
-    } catch (e) { err.textContent = e.message; }
-    save.disabled = false;
-  });
+  paint();
 }
 
 async function doctorView() {

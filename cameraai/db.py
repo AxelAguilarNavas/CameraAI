@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS kw_events(
 CREATE INDEX IF NOT EXISTS kw_events_idx ON kw_events(camera_id, ts);
 CREATE TABLE IF NOT EXISTS kw_status(camera_id INTEGER PRIMARY KEY, ts REAL NOT NULL, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ingest_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, username TEXT, action TEXT NOT NULL,
   camera_id INTEGER, detail TEXT);
@@ -402,6 +403,33 @@ class Database:
         with self._conn() as c:
             for k, v in values.items():
                 c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, json.dumps(v)))
+
+    # API Key del servidor de ingesta: cifrada con la clave maestra; solo uso interno (nunca va al navegador)
+    def api_key_set(self, key: str):
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('api_key_enc',?)", (json.dumps(self.box.encrypt(key)),))
+
+    def api_key_get(self) -> str:
+        with self._conn() as c:
+            r = c.execute("SELECT value FROM settings WHERE key='api_key_enc'").fetchone()
+        try:
+            return self.box.decrypt(json.loads(r["value"])) if r else ""
+        except Exception:
+            return ""
+
+    def api_key_clear(self):
+        with self._conn() as c:
+            c.execute("DELETE FROM settings WHERE key='api_key_enc'")
+
+    # estado persistente del emisor (cursores, resultado del último envío)
+    def ingest_state_get(self, key: str, default=None):
+        with self._conn() as c:
+            r = c.execute("SELECT value FROM ingest_state WHERE key=?", (key,)).fetchone()
+        return json.loads(r["value"]) if r else default
+
+    def ingest_state_set(self, key: str, value):
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO ingest_state(key,value) VALUES(?,?)", (key, json.dumps(value)))
 
     # ---------------------------------------------------------------- auditoría
     def log(self, username, action, camera_id=None, detail=""):
