@@ -1,0 +1,17 @@
+# Credenciales y datos de clientes: nunca versionar
+inventario.csv
+inventario_*.csv
+!inventario_ejemplo.csv
+*.env
+.env*
+secrets/
+resultado*.csv
+__pycache__/
+
+.venv/
+models/*.onnx
+tools/go2rtc/go2rtc*
+*.db
+*.db-*
+master.key
+models/vosk-es/

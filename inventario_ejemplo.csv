@@ -1,0 +1,5 @@
+sitio,nombre,ip,marca,tipo,puerto_http,puerto_rtsp,puerto_onvif,usuario,clave,rtsp_url
+Farmacia Centro,Caja 1,192.168.1.64,hikvision,camara,80,554,80,auditoria,CAMBIAR,
+Farmacia Centro,NVR principal,192.168.1.10,hikvision,nvr,80,554,80,auditoria,CAMBIAR,
+Oficina,Xiaomi entrada,192.168.1.80,generica,camara,80,554,80,usuario,CAMBIAR,rtsp://{user}:{pass}@{ip}:{port}/stream1
+Oficina,Camara ONVIF sin URL,192.168.1.81,generica,camara,80,554,80,usuario,CAMBIAR,
