@@ -14,7 +14,7 @@ Fuentes:
 import hashlib
 import sys
 import tempfile
-import urllib.request
+from _download import fetch
 from pathlib import Path
 
 BASE = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0"
@@ -34,7 +34,7 @@ AGE_GENDER_ONNX_SHA = "99b5c4d4de1891d9ec4f01e0814a388737d98255728b36676105801ca
 
 
 def get(url, sha):
-    data = urllib.request.urlopen(url, timeout=180).read()
+    data = fetch(url)
     got = hashlib.sha256(data).hexdigest()
     if got != sha:
         sys.exit(f"{url.rsplit('/', 1)[-1]}: SHA-256 no coincide ({got}); no se guardó.")
@@ -90,7 +90,7 @@ def main(names):
             fetch_demografia()
             continue
         fname, sha = MODELS[key]
-        data = urllib.request.urlopen(f"{BASE}/{fname}", timeout=180).read()
+        data = fetch(f"{BASE}/{fname}")
         got = hashlib.sha256(data).hexdigest()
         if got != sha:
             sys.exit(f"{fname}: SHA-256 no coincide ({got}); no se guardó.")

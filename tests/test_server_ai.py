@@ -267,8 +267,9 @@ def test_edad_por_rangos_y_resumen_agregado():
     assert "ae" not in str(res) and "gc" not in str(res)
 
 
-@pytest.mark.skipif(not (model_path("face_yunet_2023mar").exists() and model_path("age_gender_retail_0013").exists()),
-                    reason="faltan modelos de edad/género (python tools/fetch_models.py demografia)")
+@pytest.mark.skipif(not (model_path("face_yunet_2023mar").exists() and model_path("age_gender_retail_0013").exists()
+                         and model_path("yolox_s").exists()),
+                    reason="faltan modelos de edad/género o yolox_s (python tools/fetch_models.py demografia s)")
 def test_demografia_en_imagen_de_referencia():
     import cv2
     from cameraai.ai import demographics as d

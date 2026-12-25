@@ -10,7 +10,7 @@ import platform
 import stat
 import sys
 import tarfile
-import urllib.request
+from _download import fetch
 import zipfile
 from pathlib import Path
 
@@ -38,7 +38,7 @@ def main():
     name, exe = asset_name()
     url = f"https://github.com/AlexxIT/go2rtc/releases/download/{a.version}/{name}"
     print("Descargando", url)
-    data = urllib.request.urlopen(url, timeout=120).read()
+    data = fetch(url, 120)
     DEST.mkdir(parents=True, exist_ok=True)
     if name.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(data)) as z:

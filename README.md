@@ -26,7 +26,7 @@ El instalador crea el entorno Python, descarga go2rtc y los modelos (SHA-256 ver
 (con el logo y el nombre) en `~/Applications`, visible en el Launchpad y en Spotlight. Al abrirla inicia los
 servicios en segundo plano (si no estaban) y abre <http://127.0.0.1:8080>.
 
-- Requiere Python 3.10+ y ffmpeg; si falta alguno y hay Homebrew, el instalador ofrece instalarlo.
+- Sin requisitos previos (solo internet): si falta Python 3.10+ descarga `uv` y con él Python 3.12; si falta ffmpeg/ffprobe, baja binarios estáticos a `tools/bin/` (SHA-256 verificado, pide confirmación).
 - Es repetible: para **actualizar**, `git pull && ./instalar.command`.
 - **Detener:** `./packaging/detener.sh` · **Quitar el icono:** `./desinstalar.command` (no borra sus datos).
 - macOS pedirá el permiso de «Red local» al buscar cámaras; acéptelo.

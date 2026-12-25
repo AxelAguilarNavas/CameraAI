@@ -39,3 +39,4 @@ dist/
 
 # ── Vista previa generada del icono (se regenera con tools/make_icon.py) ────
 packaging/icon_preview.png
+tools/bin/
