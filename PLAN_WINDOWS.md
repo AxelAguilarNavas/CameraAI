@@ -3,15 +3,21 @@
 **Objetivo (PO):** que CameraAI se instale y funcione en Windows 10/11 (x64) con el mismo código que macOS,
 y dejar listos el instalador directo (`.exe`) y el paquete MSIX para la Microsoft Store.
 
-**Estado:** plan, sin implementar. Las tareas `W-xx` son propuestas: el Planificador/PO las pasa a `TASKS.md`
+**Estado:** plan en ejecución (preparación y CI hechas). Pruebas reales en la PC con Windows del usuario. Las tareas `W-xx` son propuestas: el Planificador/PO las pasa a `TASKS.md`
 con ID definitivo (la última hoy es T-076). Nada de esto está probado en Windows todavía.
 
 ## 0. Restricciones y supuestos
 
-- **Decisión (usuario): se usa GitHub Actions** (`windows-latest`) para pruebas y empaquetado; flujo en `.github/workflows/windows.yml`.
-- **No hay Windows en esta Mac.** Todo lo que diga «probado» exige una de estas dos cosas, que hay que decidir primero (W-01):
-  una PC o VM con Windows 11 (x64) con webcam, o un runner `windows-latest` de GitHub Actions (sirve para pruebas
-  automáticas, **no** para webcams, cámaras reales ni GPU).
+- **Decisión (usuario): todas las pruebas se hacen en local, en su PC con Windows (instalación limpia).** GitHub Actions (`windows-latest`)
+  **solo compila y empaqueta**; el usuario **descarga los instaladores desde GitHub** y los prueba en esa PC. Flujo en `.github/workflows/windows.yml`
+  (hoy todavía corre `pytest`; se cambia a solo compilación en W-02/W-28).
+- **Decisión (usuario): GitHub genera los dos instaladores**, el `.exe` (Inno Setup) y el `.msix`, a partir del mismo empaquetado.
+- **Requisito: paquetes autosuficientes.** En un Windows limpio no debe hacer falta instalar nada (ni Python, ni ffmpeg, ni modelos, ni runtimes).
+  Todo va dentro del paquete y la app no descarga nada al abrirse. Única excepción inevitable: para el MSIX de prueba hay que confiar **una vez**
+  en su certificado (ver §0.2).
+- **No hay Windows en esta Mac ni en la sesión de Claude.** Claude no puede ejecutar ni ver la PC del usuario: todo lo que diga
+  «probado en Windows» se apoya en lo que el usuario reporta (capturas, `doctor`, logs). Sin ese reporte, la tarea queda `done`, no `verified`.
+- La CI no tiene webcam, cámaras reales ni GPU; esas pruebas solo ocurren en la PC del usuario.
 - **Un solo código.** Lo específico de Windows va en `packaging/windows/` y `tools/`. El resto de `cameraai/` solo cambia
   donde haya una incompatibilidad real y siempre con una rama por plataforma (como ya hace `paths.py`).
 - **Seguridad y legal (de CLAUDE.md, sin cambios):** el instalador no incluye credenciales de cámaras; reconocimiento facial,
@@ -27,6 +33,29 @@ con ID definitivo (la última hoy es T-076). Nada de esto está probado en Windo
 - `.gitattributes` (LF para `.sh`/`.command`/`.py`, CRLF para `.ps1`/`.iss`) y `.gitignore` con las salidas de empaquetado.
 - **Fuera de alcance por ahora:** endurecimiento del PC (BitLocker/TPM, BIOS, cuenta de servicio, clave Fernet en TPM), licenciamiento y ofuscación.
 
+## 0.2 Modelo de prueba (decidido)
+
+```
+Claude: cambia código ─► push a GitHub ─► Actions: pruebas + compila instalador ─► artefacto / Release
+Usuario: descarga el instalador ─► lo prueba en su PC Windows ─► reporta (capturas, doctor, logs) ─► Claude corrige
+```
+
+- **Qué genera GitHub en cada compilación:** `CameraAI-<versión>-<commit>-setup.exe` (instalador directo, sin certificados; SmartScreen avisa porque no está firmado)
+  y `CameraAI-<versión>-<commit>.msix` junto a `CameraAI-test.cer` (certificado público de prueba). La clave privada del certificado de prueba **no** se publica
+  (queda como secreto del repositorio o se genera en cada ejecución). En la Store, Microsoft firma el paquete y el certificado de prueba no se usa.
+- **Instalar el MSIX de prueba (una sola vez):** importar `CameraAI-test.cer` en «Personas de confianza» del equipo (requiere administrador); después el `.msix` se instala con doble clic.
+  Si no se quiere tocar certificados, usar el `.exe`.
+- **Dónde se descarga:** de la pestaña *Actions* (artefacto de cada ejecución, caduca a los 90 días por defecto) o, mejor, de una
+  *Release* de GitHub creada con una etiqueta (`v0.x.y`), que no caduca. Si el repositorio es privado, hay que iniciar sesión en GitHub para descargar.
+- **Datos de la PC de pruebas** (a registrar en W-01): versión y edición de Windows (Home/Pro), GPU, RAM, webcam, si tiene Python instalado
+  y si el usuario de Windows es administrador.
+- **Prueba de instalación limpia:** si la PC ya tiene Python, ffmpeg o Git, puede ocultar dependencias que faltan en el instalador.
+  Probar con **Windows Sandbox** (Pro), una cuenta de Windows nueva o una VM, y dejar anotado cuál se usó.
+- **Qué reporta el usuario en cada ronda:** versión instalada, paso donde falló o funcionó, captura de pantalla y la salida de
+  `cameraai doctor`; el log está en `%APPDATA%\CameraAI\logs`. Sin credenciales de cámaras en ningún reporte.
+- **Orden de prueba en la PC:** 1) instalar/abrir, 2) crear administrador, 3) webcam, 4) cámara IP si hay en esa red, 5) conteo con IA (CPU y GPU),
+  6) cerrar, reabrir, reiniciar el equipo, 7) desinstalar y reinstalar sin perder datos.
+
 ## 1. Fases y orden
 
 ```
@@ -40,13 +69,13 @@ A Entorno/CI ──► B Compatibilidad ──► C Dependencias ──► D Web
 ### Fase A — Entorno de pruebas
 | ID | Tarea | Ejecutor | Criterio de aceptación |
 |---|---|---|---|
-| W-01 | Decidir dónde se prueba (PC/VM Windows 11 con webcam y/o GitHub Actions) y dejarlo disponible | PO | Entorno nombrado; el usuario confirma acceso |
-| W-02 | Workflow de CI `windows-latest`: crea venv, instala `requirements.txt`, corre `python -m pytest tests -q` | Codificador | Ejecución verde (o lista de fallos clasificada) adjunta |
+| W-01 | **Hecha (decisión):** se prueba en la PC con Windows del usuario; GitHub Actions compila. Falta registrar los datos de esa PC (ver §0.2) | PO | Datos de la PC anotados en este plan; el usuario confirma que puede descargar desde GitHub |
+| W-02 | Workflow `windows-latest`. **Hecho** con `pytest` como paso inicial; **a cambiar** a solo compilación y empaquetado (las pruebas pasan a local) | Codificador | Primera versión ejecutada; versión final: la ejecución genera `.exe` y `.msix` sin correr pruebas |
 
 ### Fase B — Compatibilidad del código (paso 5: pruebas)
 | ID | Tarea | Ejecutor | Criterio de aceptación |
 |---|---|---|---|
-| W-03 | Correr las pruebas en Windows y clasificar fallos (rutas con `\`, `chmod`, permisos de archivo, codificación de consola, SQLite WAL) | QA → Codificador | Las 45+ pruebas (hoy ~240) pasan o cada fallo tiene causa y arreglo |
+| W-03 | Correr `pytest` **en la PC con Windows del usuario** (Python 3.12 y Git allí; Claude da los comandos) y clasificar fallos (rutas con `\`, `chmod`, permisos de archivo, codificación de consola, SQLite WAL) | Usuario ejecuta, QA → Codificador | Las pruebas (hoy 247) pasan o cada fallo tiene causa y arreglo; salida pegada por el usuario |
 | W-04 | Arranque de procesos sin `sys.executable -m`: `__main__.py` líneas ~128/178/185 pasan a subcomandos del mismo ejecutable (p. ej. `cameraai worker`, `cameraai audio-worker`) para funcionar en un `.exe` congelado | Codificador | Funciona igual desde `python -m cameraai` y desde el `.exe`; prueba automática del subcomando |
 | W-05 | Cierre limpio de procesos hijos en Windows (sin `killpg`: usar `CREATE_NEW_PROCESS_GROUP`/job object); `SIGTERM` y Ctrl+C | Codificador | Tras cerrar la app no quedan `python`, `go2rtc` ni `ffmpeg` huérfanos (evidencia con `tasklist`) |
 | W-06 | Localizar ejecutables en Windows: `ffmpeg.exe`/`ffprobe.exe` en `tools/bin` además del PATH (`probe.py` y `webcams.py` usan `shutil.which`/`"ffmpeg"` a secas) | Codificador | Funciona sin ffmpeg en el PATH del sistema |
@@ -73,15 +102,17 @@ A Entorno/CI ──► B Compatibilidad ──► C Dependencias ──► D Web
 | W-15 | `instalar_windows.ps1`: equivalente a `instalar.command` (Python, venv, dependencias, go2rtc, ffmpeg, modelos con SHA-256, acceso directo) para pruebas internas | Codificador | Instalación limpia en Windows 11 virgen; `doctor` sin errores; icono en el menú Inicio |
 | W-16 | Iniciar/detener en Windows (equivalente a `packaging/iniciar.sh` y `detener.sh`): lanzador sin consola, log en `%APPDATA%\CameraAI\logs` | Codificador | Doble clic abre la app; cerrar la detiene |
 | W-17 | Lanzador con ventana (WebView2) o icono de bandeja que abre el navegador | UX/UI + Codificador | Se ve como una app, no como un servidor; abre `http://127.0.0.1:8080` |
-| W-18 | Congelar con PyInstaller (`packaging/windows/build_windows.ps1`): `.exe` con Python, dependencias, go2rtc, ffmpeg y modelos dentro | Codificador | `.exe` corre en un Windows sin Python ni Internet (los modelos viajan dentro) |
-| W-19 | Instalador `.exe` con Inno Setup (`installer.iss`): instala por usuario sin admin, desinstala conservando datos, crea acceso directo | Codificador | Instalar, abrir, desinstalar y reinstalar sin perder datos (evidencia) |
+| W-18 | Congelar con PyInstaller `--onedir`, sin UPX (`packaging/windows/build_windows.ps1`), que GitHub ejecuta: Python, dependencias, go2rtc, ffmpeg/ffprobe (descargados con SHA-256 en la compilación) y modelos (~141 MB) dentro. Sin descargas al abrir la app | Codificador | El paquete corre en un Windows limpio, sin Python ni Internet; tamaño medido y anotado |
+| W-19 | Instalador `.exe` con Inno Setup (`installer.iss`), generado por GitHub: instala por usuario sin admin, desinstala conservando datos, crea acceso directo | Codificador | Instalar, abrir, desinstalar y reinstalar sin perder datos (evidencia del usuario en su PC) |
+| W-28 | Publicar en GitHub **ambos** (`.exe` y `.msix` + `.cer`): artefacto en cada ejecución y *Release* al empujar una etiqueta `v*`. Quitar `pytest` del flujo | Codificador | El usuario descarga ambos desde GitHub; los nombres incluyen versión y *commit*; la clave privada de prueba no se publica |
+| W-29 | Guía corta de prueba para el usuario (`packaging/windows/PRUEBAS.md`) y plantilla de reporte (qué enviar, dónde están los logs, cómo ejecutar `doctor`) | Documentador | El usuario hace una ronda de pruebas solo con esa guía |
 | W-20 | Firma de código (certificado) del `.exe` para evitar SmartScreen | PO (compra) + Codificador | `signtool verify` correcto; sin advertencia roja en instalación |
 
 ### Fase F — Paquete MSIX y Microsoft Store
 | ID | Tarea | Ejecutor | Criterio de aceptación |
 |---|---|---|---|
 | F-01 | Cuenta de Partner Center y reserva del nombre «CameraAI» (identidad y *Publisher*) | PO | Cuenta activa, nombre reservado, datos de identidad entregados |
-| W-21 | `AppxManifest.xml` (identidad, `runFullTrust`, capacidades de red local y webcam, `startupTask` opcional) y logos en los tamaños de Windows | Codificador + UX/UI | `makeappx pack` genera el `.msix` sin errores |
+| W-21 | `AppxManifest.xml` (identidad, `runFullTrust`, capacidades de red local y webcam, `startupTask` opcional) y logos en los tamaños de Windows. GitHub arma el `.msix` con `makeappx` y lo firma con un **certificado de prueba** (`CameraAI-test.cer` público) | Codificador + UX/UI | El `.msix` se genera sin errores y se instala en la PC limpia tras importar el `.cer` una vez |
 | W-22 | Datos del paquete: rutas de escritura (MSIX redirige `%APPDATA%`), primer arranque, actualización conserva datos | Codificador | Instalar versión N, crear usuario y cámara, actualizar a N+1: datos intactos |
 | W-23 | Pasar el *Windows App Certification Kit (WACK)* | QA | Informe WACK sin fallos bloqueantes |
 | W-24 | Política de privacidad pública (cámaras, biometría, audio, envío al servidor) y aviso en la ficha de la Store | PO + Documentador, con revisión legal (T-005) | URL publicada; coincide con lo que la app realmente hace |
@@ -97,7 +128,10 @@ A Entorno/CI ──► B Compatibilidad ──► C Dependencias ──► D Web
 
 | Riesgo | Efecto | Mitigación |
 |---|---|---|
-| Sin equipo Windows | Ninguna prueba real posible | W-01 primero; CI cubre solo lo automático |
+| Claude no puede ver la PC de pruebas | Errores solo visibles al usuario | Reportes con `doctor`, logs y capturas (W-29); nada pasa a `verified` sin ellos |
+| PC de pruebas ya con Python/ffmpeg | Oculta dependencias faltantes | Probar con Windows Sandbox, cuenta nueva o VM (§0.2) |
+| MSIX de prueba no se instala sin confiar en el certificado | Bloquea la prueba | Importar el `.cer` una vez (§0.2) o usar el `.exe` |
+| Artefactos de Actions caducan (90 días) | Se pierde el instalador de una versión | Usar *Releases* con etiqueta (W-28) |
 | ffmpeg GPL al redistribuir | Obligaciones de código fuente | Preferir build LGPL (W-09); si no, aviso y enlace al código |
 | Licencia de modelos (edad/sexo, voz, YOLOX) | No se pueden empaquetar | Revisar en W-11 antes de W-18 |
 | Antivirus/SmartScreen con `.exe` congelado | Falsos positivos | Firma (W-20); en Store la firma la pone Microsoft |
@@ -107,9 +141,9 @@ A Entorno/CI ──► B Compatibilidad ──► C Dependencias ──► D Web
 
 ## 4. Criterio de «listo para Windows»
 
-1. Pruebas automáticas verdes en Windows (W-03).
-2. Instalación limpia con el `.exe` y flujo completo: crear admin, agregar cámara, ver video, conteo con IA (W-15…W-19).
-3. Webcam funcionando (W-13).
+1. Pruebas automáticas verdes en Windows (W-03, ejecutadas en local en la PC del usuario).
+2. **En la PC con Windows (limpia) del usuario**: instalación sin instalar nada extra, con el `.exe` o el `.msix` descargados de GitHub y flujo completo: crear admin, agregar cámara, ver video, conteo con IA (W-15…W-19).
+3. Webcam funcionando en esa PC (W-13), con evidencia aportada por el usuario.
 4. `.msix` pasa WACK (W-23) y la ficha está enviada (W-25).
 
 ## 5. Estimación de esfuerzo (orientativa)
@@ -119,4 +153,6 @@ A–D: unos 3–5 días de trabajo con el equipo Windows disponible. E: 3–4 d�
 
 ## 6. Primera ronda recomendada
 
-W-01 → W-02 → W-03 → W-04/W-05/W-06 (en ese orden, mismo archivo `__main__.py`) → W-09/W-10 en paralelo → W-13.
+~~W-01~~ → ~~W-02~~ → W-03 (resultado de la CI) → W-04/W-05/W-06 (en ese orden, mismo archivo `__main__.py`) → W-09/W-10 en paralelo → W-28 (para poder descargar) → W-15/W-16 → primera ronda de pruebas del usuario → W-13.
+
+La primera descarga útil para el usuario llega con W-28 y un empaquetado mínimo (W-18); antes de eso no hay nada instalable que probar.
