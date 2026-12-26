@@ -1,0 +1,8 @@
+# Finales de línea: los scripts de shell deben quedar en LF aunque se clonen en Windows.
+*.sh       text eol=lf
+*.command  text eol=lf
+*.py       text eol=lf
+# Scripts de Windows en CRLF.
+*.ps1      text eol=crlf
+*.iss      text eol=crlf
+*.bat      text eol=crlf
