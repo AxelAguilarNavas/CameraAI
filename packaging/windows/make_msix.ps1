@@ -14,9 +14,12 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
+# La versión más reciente del SDK que traiga makeappx.exe y signtool.exe (algunas carpetas antiguas no los tienen).
 $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64" -Directory -ErrorAction SilentlyContinue |
-    Sort-Object Name -Descending | Select-Object -First 1
+    Where-Object { (Test-Path (Join-Path $_.FullName "makeappx.exe")) -and (Test-Path (Join-Path $_.FullName "signtool.exe")) } |
+    Sort-Object { [version]($_.Parent.Name) } -Descending | Select-Object -First 1
 if (-not $sdk) { throw "No se encontró el Windows SDK (makeappx.exe, signtool.exe)." }
+Write-Host "Windows SDK: $($sdk.FullName)"
 $makeappx = Join-Path $sdk.FullName "makeappx.exe"
 $signtool = Join-Path $sdk.FullName "signtool.exe"
 

@@ -13,6 +13,7 @@ import time
 
 from .paths import data_dir
 
+LOCK_OFFSET = 1 << 30                        # posición del byte bloqueado en Windows (ver _try)
 PARENT_ENV = "CAMERAAI_INSTANCE_PARENT"      # el supervisor --reload ya tiene el bloqueo y lo cede a su hijo
 
 
@@ -27,8 +28,11 @@ class InstanceLock:
         try:
             if os.name == "nt":
                 import msvcrt
-                fh.seek(0)
+                # En Windows un byte bloqueado no se puede leer desde otro proceso: se bloquea uno muy lejano (más allá
+                # del final) para que `holder()` siga leyendo el pid y el puerto del archivo.
+                fh.seek(LOCK_OFFSET)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                fh.seek(0)
             else:
                 import fcntl
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
