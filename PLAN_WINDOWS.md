@@ -56,6 +56,35 @@ Usuario: descarga el instalador ─► lo prueba en su PC Windows ─► reporta
 - **Orden de prueba en la PC:** 1) instalar/abrir, 2) crear administrador, 3) webcam, 4) cámara IP si hay en esa red, 5) conteo con IA (CPU y GPU),
   6) cerrar, reabrir, reiniciar el equipo, 7) desinstalar y reinstalar sin perder datos.
 
+## 0.3 Estado de ejecución (2026-12-26)
+
+Hecho desde macOS, **sin probar en Windows** (se prueba en la PC del usuario con los instaladores de GitHub → Releases):
+
+| Tarea | Estado | Notas |
+|---|---|---|
+| W-01 | Decidido | PC con Windows limpio del usuario; faltan sus datos (§0.2) |
+| W-02, W-28 | Escrito | `windows.yml` compila `.exe` + `.msix` y publica en Releases (`windows-latest` o etiqueta `v*`); **sin `pytest`**. Falta la primera ejecución en GitHub |
+| W-03 | Pendiente (usuario) | `pytest` en la PC; en macOS pasan 255 |
+| W-04 | Hecho | Subcomandos `worker`/`audio-worker`, `paths.self_cmd`; prueba automática |
+| W-05 | Escrito | `winproc.py` (Job Object) + `taskkill`; lo comprueba `smoke_test.ps1` en CI |
+| W-06 | Hecho | `tools/bin` se antepone al PATH (también para go2rtc y los workers) |
+| W-07 | Fuera de alcance | Endurecimiento (clave en TPM/permisos) |
+| W-08 | Sin cambios | `instance.py` ya tiene la rama `msvcrt`; falta probarla en Windows |
+| W-09 | Hecho | ffmpeg Windows x64 GPL (necesita libx264 para webcams) con SHA-256 de GitHub; go2rtc con SHA-256 |
+| W-10 | Hecho | `onnxruntime-directml` por marcador de entorno; falta validar en una GPU real |
+| W-11, W-12 | Pendiente (usuario) | vosk/modelos dentro del paquete (los comprueba `smoke_test.ps1`); benchmark en la PC |
+| W-13 | Pendiente (usuario) | Webcam `dshow` real |
+| W-14 | Hecho | Nota de permiso de cámara de Windows en `webcams.exclusive_note` |
+| W-15 | Reemplazado | No se hace `instalar_windows.ps1`: el instalador autosuficiente cubre el caso |
+| W-16, W-17 | Escrito | `cameraai/tray.py` (bandeja con pystray); sin consola, registro en `%APPDATA%\CameraAI\logs` |
+| W-18, W-19 | Escrito | `cameraai.spec`, `build_windows.ps1`, `installer.iss` |
+| W-20 | Fuera de alcance | Firma de código |
+| W-21 | Escrito | `AppxManifest.xml`, `make_msix.ps1`, certificado de prueba (`crear_certificado_prueba.ps1` opcional) |
+| W-22 | Parcial | Documentado: desinstalar un MSIX borra sus datos; falta probar actualización |
+| W-23 | Pendiente | WACK requiere Windows (se puede añadir a CI más adelante) |
+| F-01, W-24…W-26 | Pendiente (PO/usuario) | Partner Center, política de privacidad, ficha, envío |
+| W-27, W-29 | Hecho (parcial) | `docs/WINDOWS.md` (con lo no verificado) y `packaging/windows/PRUEBAS.md` |
+
 ## 1. Fases y orden
 
 ```

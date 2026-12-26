@@ -48,3 +48,7 @@ packaging/windows/*.exe
 packaging/windows/*.pfx
 *.spec.bak
 tools/bin/*.exe
+
+# Secretos del certificado de prueba (nunca versionar)
+secretos-github.txt
+test.pfx

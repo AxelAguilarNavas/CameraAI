@@ -7,7 +7,7 @@ import sys
 
 from . import gateway
 from .discovery import WS_ADDR, local_networks
-from .paths import data_dir, go2rtc_binary, model_path
+from .paths import IS_FROZEN, data_dir, go2rtc_binary, model_path
 from .probe import tcp_open
 
 
@@ -41,6 +41,7 @@ def run():
         "cpu_nucleos": ncpu,
         "aceleracion_ia": accel or ["solo CPU"],
         "proveedores_onnx": providers,
+        "empaquetado": "instalador (sin Python del sistema)" if IS_FROZEN else "desde el código",
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "ffprobe": bool(shutil.which("ffprobe")),
         "go2rtc": str(binary) if binary and binary.exists() else None,

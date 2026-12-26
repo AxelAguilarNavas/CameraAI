@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .paths import IS_WINDOWS, data_dir, go2rtc_binary
+from .paths import IS_WINDOWS, data_dir, go2rtc_binary, popen_flags
 
 API_PORT = int(os.environ.get("CAMERAAI_GO2RTC_API_PORT", 1984))
 RTSP_PORT = int(os.environ.get("CAMERAAI_GO2RTC_RTSP_PORT", 18554))
@@ -79,7 +79,7 @@ class Gateway:
         cfg = data_dir() / "go2rtc.yaml"
         cfg.write_text(CONFIG, encoding="utf-8")
         log = open(data_dir() / "go2rtc.log", "ab")
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0
+        flags = popen_flags(subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0)
         self.proc = subprocess.Popen([str(binary), "-config", str(cfg)], stdout=log, stderr=log,
                                      cwd=str(data_dir()), creationflags=flags)
         return self.wait_ready()

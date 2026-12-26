@@ -16,6 +16,7 @@ import time
 
 from ..db import Database
 from ..gateway import local_rtsp_url
+from ..paths import popen_flags
 from . import keywords as kw
 
 REFRESH = 5.0
@@ -62,7 +63,8 @@ class CameraAudio(threading.Thread):
     def _session(self, cam):
         spot = self._spotter(cam)
         self.proc = subprocess.Popen(ffmpeg_cmd(local_rtsp_url(self.cam_id, "sub")),
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                                     creationflags=popen_flags())
         last_data, last_status, last_cfg = time.time(), 0.0, time.time()
         try:
             while not self.stop_flag.is_set():

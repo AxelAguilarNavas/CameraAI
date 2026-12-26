@@ -1,19 +1,24 @@
 # CameraAI para Windows — empaquetado
 
 Aquí vive **solo lo específico de Windows**. El código de la app (`cameraai/`), `tools/` y `tests/` son los mismos que en macOS.
-Plan y tareas: [`PLAN_WINDOWS.md`](../../PLAN_WINDOWS.md). **Nada de esta carpeta está probado en Windows todavía.**
+Plan y tareas: [`PLAN_WINDOWS.md`](../../PLAN_WINDOWS.md). **Nada de esta carpeta está probado en Windows todavía** (se escribió desde macOS).
 
-## Contenido previsto (se crea al ejecutar cada tarea)
+## Contenido
 
 | Archivo | Tarea | Para qué |
 |---|---|---|
-| `instalar_windows.ps1` (en la raíz) | W-15 | Instalación de pruebas, equivalente a `instalar.command` |
-| `iniciar.ps1` / `detener.ps1` | W-16 | Arranque y parada sin consola, log en `%APPDATA%\CameraAI\logs` |
-| `launcher.py` | W-17 | Ventana WebView2 o icono de bandeja |
-| `build_windows.ps1` | W-18 | Congela con PyInstaller (`--onedir`, sin UPX) en `out/` |
-| `installer.iss` | W-19 | Instalador `.exe` (Inno Setup), instala por usuario |
-| `AppxManifest.xml` | W-21 | Identidad, capacidades y logos del MSIX |
-| `Assets/` | W-21 | Logos en los tamaños de Windows (hoy vacía) |
+| `entry.py` | W-04 | Punto de entrada del `.exe`: sin argumentos abre la bandeja; con argumentos actúa como `python -m cameraai` |
+| `cameraai.spec` | W-18 | PyInstaller `--onedir`, sin UPX: `CameraAI.exe` (sin consola) y `CameraAI-cli.exe` (con consola) |
+| `build_windows.ps1` | W-18 | Descarga go2rtc/ffmpeg/modelos con SHA-256, genera iconos y congela |
+| `smoke_test.ps1` | W-05/W-18 | Prueba de humo del paquete: doctor, servidor y cierre sin procesos huérfanos |
+| `installer.iss` | W-19 | Instalador `.exe` (Inno Setup), por usuario, conserva los datos al desinstalar |
+| `AppxManifest.xml`, `make_msix.ps1` | W-21 | Paquete MSIX firmado con certificado de prueba |
+| `crear_certificado_prueba.ps1` | W-21 | Opcional: certificado de prueba permanente (se importa una sola vez) |
+| `PRUEBAS.md` | W-29 | Guía para la PC de pruebas y qué reportar |
+| `THIRD_PARTY.md` | W-09 | Licencias incluidas (ffmpeg es GPL) |
+| `out/` | — | Salidas (no se versionan) |
+
+El flujo `.github/workflows/windows.yml` ejecuta todo esto en GitHub y publica los instaladores en **Releases**.
 
 ## Reglas
 

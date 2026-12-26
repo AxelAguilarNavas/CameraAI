@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from .paths import popen_flags
+
 TIMEOUT = 5
 
 NS_DEVICE = "http://www.onvif.org/ver10/device/wsdl"
@@ -231,7 +233,7 @@ def probe_rtsp_full(url, timeout_s=15):
             ["ffprobe", "-v", "error", "-rtsp_transport", "tcp", "-of", "json",
              "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels",
              "-timeout", "8000000", url],
-            capture_output=True, text=True, timeout=timeout_s)
+            capture_output=True, text=True, timeout=timeout_s, creationflags=popen_flags())
     except subprocess.TimeoutExpired:
         res["state"] = "timeout"
         return res

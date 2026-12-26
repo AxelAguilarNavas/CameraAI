@@ -5,6 +5,11 @@
   python -m cameraai create-user USUARIO          (pide la contraseña sin mostrarla)
   python -m cameraai discover                      (descubrimiento por consola)
   python -m cameraai audit inventario.csv salida.csv
+  python -m cameraai worker [--model nano|s] ...   (uso interno: IA de conteo)
+  python -m cameraai audio-worker ...              (uso interno: detección de palabras)
+  python -m cameraai tray                          (Windows: icono de bandeja; es lo que abre el instalador)
+
+En el ejecutable de Windows (sin Python) los mismos subcomandos se pasan al .exe: `CameraAI-cli.exe doctor`.
 
 Por defecto escucha solo en 127.0.0.1. Usar --host 0.0.0.0 abre la app a la red local
 y es una decisión explícita (la app exige login, pero no usa HTTPS).
@@ -21,6 +26,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from .paths import popen_flags, self_cmd
 
 
 def snapshot_py(root: Path):
@@ -48,6 +55,8 @@ def stop_tree(proc, grace=10.0):
             os.killpg(proc.pid, signal.SIGKILL)   # restos del grupo (p. ej. el worker de IA)
         except (ProcessLookupError, PermissionError):
             pass
+    elif proc.poll() is None:                     # Windows: termina el árbol completo
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, creationflags=popen_flags())
     try:
         proc.wait(timeout=grace)
     except subprocess.TimeoutExpired:
@@ -125,7 +134,7 @@ def cmd_run_reload(a, poll=1.0):
     if lock is None:
         return
     root = Path(__file__).resolve().parent
-    args = [sys.executable, "-m", "cameraai", "run", "--host", a.host, "--port", str(a.port), "--model", a.model]
+    args = self_cmd("run", "--host", a.host, "--port", str(a.port), "--model", a.model)
     if a.no_ai:
         args.append("--no-ai")
     args.append("--no-browser")                # el navegador se abre una sola vez, desde este supervisor
@@ -136,7 +145,7 @@ def cmd_run_reload(a, poll=1.0):
     try:
         while True:
             seen = snapshot_py(root)
-            child = subprocess.Popen(args, start_new_session=(os.name == "posix"),
+            child = subprocess.Popen(args, start_new_session=(os.name == "posix"), creationflags=popen_flags(),
                                      env={**os.environ, "CAMERAAI_INSTANCE_PARENT": str(os.getpid())})
             changed = False
             while not changed:
@@ -175,14 +184,14 @@ def cmd_run(a):
         from .paths import model_path
         name = "yolox_nano" if a.model == "nano" else "yolox_s"
         if model_path(name).exists():
-            ai_proc = subprocess.Popen([sys.executable, "-m", "cameraai.ai.worker", "--model", a.model])
+            ai_proc = subprocess.Popen(self_cmd("worker", "--model", a.model), creationflags=popen_flags())
         else:
             print(f"Aviso: falta models/{name}.onnx; la IA no se iniciará.")
     kw_proc = None
     if not a.no_ai:
         from .ai import keywords
         if keywords.available():
-            kw_proc = subprocess.Popen([sys.executable, "-m", "cameraai.ai.audio_worker"])
+            kw_proc = subprocess.Popen(self_cmd("audio-worker"), creationflags=popen_flags())
     try:
         uvicorn.run(create_app(), host=a.host, port=a.port, log_level="warning")
     finally:
@@ -192,7 +201,21 @@ def cmd_run(a):
         lock.release()
 
 
+def run_worker(name, rest):
+    """Procesos internos: el servidor los lanza con este mismo programa (`cameraai worker --model nano`)."""
+    from . import winproc
+    winproc.kill_children_on_exit()
+    sys.argv = [f"cameraai-{name}", *rest]
+    if name == "worker":
+        from .ai.worker import main as worker_main
+    else:
+        from .ai.audio_worker import main as worker_main
+    worker_main()
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("worker", "audio-worker"):
+        return run_worker(sys.argv[1], sys.argv[2:])      # sin argparse: pasa tal cual sus opciones (--model, --image…)
     ap = argparse.ArgumentParser(prog="cameraai", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -204,6 +227,7 @@ def main():
     r.add_argument("--reload", action="store_true", help="solo desarrollo: reinicia al cambiar el código")
     r.add_argument("--model", default="nano", choices=["nano", "s"])
     sub.add_parser("doctor")
+    sub.add_parser("tray")
     cu = sub.add_parser("create-user")
     cu.add_argument("username")
     cu.add_argument("--role", default="admin")
@@ -214,8 +238,14 @@ def main():
     au.add_argument("csv_out")
     a = ap.parse_args()
 
+    from . import winproc
+    winproc.kill_children_on_exit()                # Windows: al cerrar no quedan go2rtc/ffmpeg/workers huérfanos
+
     if a.cmd == "run":
         cmd_run(a)
+    elif a.cmd == "tray":
+        from .tray import main as tray_main
+        tray_main()
     elif a.cmd == "doctor":
         from . import doctor
         doctor.main()

@@ -1,20 +1,36 @@
-# W-02: pruebas automáticas en Windows. Más adelante (W-18/W-19) se añade aquí el empaquetado.
-# Limitación: el runner no tiene webcam, cámaras reales ni GPU; eso se prueba aparte.
+# Compila y empaqueta CameraAI para Windows (las pruebas se hacen en local, en la PC con Windows).
+# Genera dos instaladores autosuficientes (sin instalar nada más en el equipo):
+#   CameraAI-<versión>-<commit>-setup.exe   instalador directo (Inno Setup)
+#   CameraAI-<versión>-<commit>.msix        paquete MSIX (firmado con certificado de PRUEBA) + CameraAI-test.cer
+# Dónde se descargan: pestaña «Releases» del repositorio.
+#   - push a main / ejecución manual  -> pre-lanzamiento «windows-latest» (se reemplaza en cada compilación)
+#   - etiqueta v*                      -> lanzamiento permanente con esa etiqueta
+# (Se publican como Release y no como artefactos de Actions: pesan cientos de MB y los artefactos cuentan contra la cuota.)
 name: Windows
 
 on:
   push:
     branches: [main]
-  pull_request:
+    tags: ["v*"]
+    paths:
+      - "cameraai/**"
+      - "tools/**"
+      - "packaging/**"
+      - "requirements.txt"
+      - ".github/workflows/windows.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  pruebas:
+  empaquetar:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
     steps:
@@ -25,22 +41,64 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Instalar dependencias
+      - name: Versión y nombres
+        id: ver
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          $v = (python -c "import cameraai; print(cameraai.__version__)").Trim()
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $p = $v.Split(".")
+          if ("${{ github.ref_type }}" -eq "tag") { $msix = "$v.0" } else { $msix = "$($p[0]).$($p[1]).${{ github.run_number }}.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "msix=$msix" >> $env:GITHUB_OUTPUT
+          Write-Host "Versión $v, commit $sha, MSIX $msix"
 
-      - name: Informe del entorno
+      - name: Compilar (PyInstaller)
+        shell: pwsh
+        run: ./packaging/windows/build_windows.ps1
+
+      - name: Prueba de humo del paquete
+        shell: pwsh
+        run: ./packaging/windows/smoke_test.ps1
+
+      - name: Instalador .exe (Inno Setup)
+        shell: pwsh
         run: |
-          python --version
-          python -c "import onnxruntime as o; print('onnxruntime', o.__version__, o.get_available_providers())"
+          choco install innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $out = Join-Path $PWD "salida"
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" `
+            "/DSourceDir=$PWD\packaging\windows\out\dist\CameraAI" "/DOutDir=$out" `
+            "/DOutName=CameraAI-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}-setup" `
+            packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falló ($LASTEXITCODE)" }
 
-      - name: Pruebas
-        run: python -m pytest tests -q --junitxml=resultados-windows.xml
+      - name: Paquete .msix (firma de prueba)
+        shell: pwsh
+        env:
+          MSIX_TEST_PFX_BASE64: ${{ secrets.MSIX_TEST_PFX_BASE64 }}
+          MSIX_TEST_PFX_PASSWORD: ${{ secrets.MSIX_TEST_PFX_PASSWORD }}
+        run: |
+          ./packaging/windows/make_msix.ps1 -Version "${{ steps.ver.outputs.msix }}" `
+            -OutName "CameraAI-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}"
+          Copy-Item packaging\windows\out\msix\* salida\
 
-      - name: Guardar resultados
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: resultados-windows
-          path: resultados-windows.xml
+      - name: Resumen
+        shell: pwsh
+        run: Get-ChildItem salida | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB) }} | Format-Table | Out-String | Write-Host
+
+      - name: Publicar en Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem salida -File | ForEach-Object { $_.FullName }
+          if ("${{ github.ref_type }}" -eq "tag") {
+            gh release create "${{ github.ref_name }}" $files --title "CameraAI ${{ github.ref_name }} para Windows" --generate-notes
+          } else {
+            gh release delete windows-latest --cleanup-tag --yes 2>$null
+            $notes = "Compilación automática del commit ${{ steps.ver.outputs.sha }} (versión ${{ steps.ver.outputs.version }}). Sin probar; para pruebas en Windows. El .msix necesita importar CameraAI-test.cer una vez (ver packaging/windows/PRUEBAS.md)."
+            gh release create windows-latest $files --prerelease --target "${{ github.sha }}" --title "Windows (última compilación)" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo publicar la release" }

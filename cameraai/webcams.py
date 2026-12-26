@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+from .paths import popen_flags
+
 WEBCAM_IP = "webcam"            # valor de la columna `ip` (no es una dirección de red)
 _FF_LINE = re.compile(r"^\[[^\]]+\]\s+")
 
@@ -79,7 +81,8 @@ def parse_v4l2(entries: list) -> list:
 
 def _run_ffmpeg(args: list) -> str:
     try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", *args], capture_output=True, text=True, timeout=15)
+        r = subprocess.run(["ffmpeg", "-hide_banner", *args], capture_output=True, text=True, timeout=15,
+                           creationflags=popen_flags())
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return (r.stderr or "") + (r.stdout or "")
@@ -141,5 +144,9 @@ def exclusive_note(plat: str = None) -> str:
     plat = plat or system()
     if plat == "macos":
         return "En macOS la webcam la puede usar varias apps a la vez, pero CameraAI necesita el permiso de cámara."
+    extra = ""
+    if plat == "windows":
+        extra = (" Si no aparece ninguna webcam, revise Configuración → Privacidad y seguridad → Cámara: "
+                 "active «Acceso a la cámara» y «Permitir que las aplicaciones de escritorio accedan a la cámara».")
     return ("En Windows y Linux una webcam suele admitir un solo lector: si otra aplicación la usa, no se verá aquí. "
-            "Si la webcam ya es cámara del sistema, el alta de empleados usa un fotograma de ese flujo.")
+            "Si la webcam ya es cámara del sistema, el alta de empleados usa un fotograma de ese flujo." + extra)
