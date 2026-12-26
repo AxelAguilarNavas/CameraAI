@@ -2,12 +2,14 @@
 #   -Version  x.y.z.0   -Name  identidad del paquete   -Publisher  "CN=..."   -PublisherDisplay  nombre visible
 # Certificado de PRUEBA: si existen las variables MSIX_TEST_PFX_BASE64 y MSIX_TEST_PFX_PASSWORD se usa ese (el mismo en
 # cada compilación: se importa una sola vez). Si no, se crea uno nuevo en cada ejecución (hay que importar su .cer cada vez).
-# En la Store, Microsoft firma el paquete: el certificado de prueba no se usa allí.
+# Con -Store no se firma: Microsoft firma el paquete al publicarlo (la identidad sale de Partner Center).
 param(
     [Parameter(Mandatory)][string]$Version,
     [string]$Name = "Servitecsa.CameraAI",
     [string]$Publisher = "CN=Servitecsa CameraAI Test",
     [string]$PublisherDisplay = "Servitecsa",
+    [string]$DisplayName = "CameraAI",
+    [switch]$Store,          # para la Microsoft Store: sin firmar (Microsoft lo firma) y con la identidad de Partner Center
     [string]$Dist = (Join-Path $PSScriptRoot "out\dist\CameraAI"),
     [string]$OutDir = (Join-Path $PSScriptRoot "out\msix"),
     [string]$OutName = "CameraAI-$Version"
@@ -31,12 +33,18 @@ New-Item -ItemType Directory -Path (Join-Path $layout "Assets") | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "out\assets\*.png") (Join-Path $layout "Assets")
 
 $xml = Get-Content (Join-Path $PSScriptRoot "AppxManifest.xml") -Raw -Encoding UTF8
-$xml = $xml.Replace("@NAME@", $Name).Replace("@PUBLISHER@", $Publisher).Replace("@PUBLISHER_DISPLAY@", $PublisherDisplay).Replace("@VERSION@", $Version)
+$xml = $xml.Replace("@NAME@", $Name).Replace("@PUBLISHER@", $Publisher).Replace("@PUBLISHER_DISPLAY@", $PublisherDisplay).Replace("@DISPLAY_NAME@", $DisplayName).Replace("@VERSION@", $Version)
 [IO.File]::WriteAllText((Join-Path $layout "AppxManifest.xml"), $xml, (New-Object Text.UTF8Encoding($false)))
 
 $msix = Join-Path $OutDir "$OutName.msix"
 & $makeappx pack /d $layout /p $msix /o
 if ($LASTEXITCODE -ne 0) { throw "makeappx falló ($LASTEXITCODE)" }
+
+if ($Store) {
+    Remove-Item -Recurse -Force $layout
+    Write-Host "Listo (modo tienda, sin firmar): $msix"
+    return
+}
 
 # --- firma de prueba
 $pfx = Join-Path $OutDir "test.pfx"

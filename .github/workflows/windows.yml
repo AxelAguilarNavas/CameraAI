@@ -19,6 +19,24 @@ on:
       - "requirements.txt"
       - ".github/workflows/windows.yml"
   workflow_dispatch:
+    inputs:
+      modo:
+        description: "prueba (MSIX firmado con certificado de prueba) o tienda (MSIX sin firma, para subir a Microsoft Store)"
+        type: choice
+        options: [prueba, tienda]
+        default: prueba
+      identity_name:
+        description: 'Solo "tienda": Package/Identity/Name de Partner Center (p. ej. 12345Servitecsa.CameraAI)'
+        type: string
+        default: ""
+      publisher:
+        description: 'Solo "tienda": Package/Identity/Publisher de Partner Center (CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX)'
+        type: string
+        default: ""
+      display_name:
+        description: 'Solo "tienda": nombre visible reservado en Partner Center'
+        type: string
+        default: "CameraAI"
 
 permissions:
   contents: write
@@ -48,7 +66,10 @@ jobs:
           $v = (python -c "import cameraai; print(cameraai.__version__)").Trim()
           $sha = "${{ github.sha }}".Substring(0, 7)
           $p = $v.Split(".")
-          if ("${{ github.ref_type }}" -eq "tag") { $msix = "$v.0" } else { $msix = "$($p[0]).$($p[1]).${{ github.run_number }}.0" }
+          # La versión del paquete: el primer número no puede ser 0 (Windows rechaza 0.x.y.z con «Valor no válido para el
+          # registro») y en la Store el último debe ser 0. 0.1.0 -> 1.1.<n>.0 ; v0.1.0 (etiqueta) -> 1.1.0.0
+          $first = [int]$p[0] + 1
+          if ("${{ github.ref_type }}" -eq "tag") { $msix = "$first.$($p[1]).$($p[2]).0" } else { $msix = "$first.$($p[1]).${{ github.run_number }}.0" }
           "version=$v" >> $env:GITHUB_OUTPUT
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "msix=$msix" >> $env:GITHUB_OUTPUT
@@ -75,6 +96,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC falló ($LASTEXITCODE)" }
 
       - name: Paquete .msix (firma de prueba)
+        if: inputs.modo != 'tienda'
         shell: pwsh
         env:
           MSIX_TEST_PFX_BASE64: ${{ secrets.MSIX_TEST_PFX_BASE64 }}
@@ -84,11 +106,34 @@ jobs:
             -OutName "CameraAI-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}"
           Copy-Item packaging\windows\out\msix\* salida\
 
+      - name: Paquete .msix (tienda, sin firmar)
+        if: inputs.modo == 'tienda'
+        shell: pwsh
+        run: |
+          if ('${{ inputs.identity_name }}' -eq '' -or '${{ inputs.publisher }}' -notlike 'CN=*') {
+            throw 'En modo tienda hacen falta identity_name y publisher (CN=...) de Partner Center.'
+          }
+          ./packaging/windows/make_msix.ps1 -Store -Version "${{ steps.ver.outputs.msix }}" `
+            -Name "${{ inputs.identity_name }}" -Publisher "${{ inputs.publisher }}" -DisplayName "${{ inputs.display_name }}" `
+            -OutName "CameraAI-${{ steps.ver.outputs.version }}-tienda"
+          New-Item -ItemType Directory -Force tienda | Out-Null
+          Copy-Item packaging\windows\out\msix\*.msix tienda\
+
+      - name: Subir el .msix de la tienda
+        if: inputs.modo == 'tienda'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CameraAI-msix-tienda
+          path: tienda/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Resumen
         shell: pwsh
         run: Get-ChildItem salida | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB) }} | Format-Table | Out-String | Write-Host
 
       - name: Publicar en Releases
+        if: inputs.modo != 'tienda'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
